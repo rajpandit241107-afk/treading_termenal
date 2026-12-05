@@ -1,69 +1,1800 @@
-import Image from "next/image";
+"use client";
 
-export default function Home() {
-  return (
-    <div className="flex flex-col flex-1 items-center justify-center bg-zinc-50 font-sans dark:bg-black">
-      <main className="flex flex-1 w-full max-w-3xl flex-col items-center justify-between py-32 px-16 bg-white dark:bg-black sm:items-start">
-        <Image
-          className="dark:invert h-5 w-[100px]"
-          src="/next.svg"
-          alt="Next.js logo"
-          width={100}
-          height={20}
-          priority
-        />
-        <div className="flex flex-col items-center gap-6 text-center sm:items-start sm:text-left">
-          <h1 className="max-w-xs text-3xl font-semibold leading-10 tracking-tight text-black dark:text-zinc-50">
-            To get started, edit the{" "}
-            <code className="rounded bg-black/[.06] px-1.5 py-0.5 font-mono text-[0.9em] dark:bg-white/[.08]">
-              page.tsx
-            </code>{" "}
-            file.
-          </h1>
-          <p className="max-w-md text-lg leading-8 text-zinc-600 dark:text-zinc-400">
-            Looking for a starting point or more instructions? Head over to{" "}
-            <a
-              href="https://vercel.com/templates?framework=next.js&utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              className="font-medium text-zinc-950 dark:text-zinc-50"
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+    Activity,
+    ArrowDownRight,
+    ArrowLeft,
+    ArrowRight,
+    ArrowUpRight,
+    BarChart2,
+    Brush,
+    Calendar,
+    CandlestickChart,
+    ChevronDown,
+    Clock,
+    Droplets,
+    Eye,
+    EyeOff,
+    GitFork,
+    Layers,
+    MessageSquare,
+    Minus,
+    MousePointer,
+    Pencil,
+    RefreshCw,
+    Ruler,
+    Search,
+    SlidersHorizontal,
+    Square,
+    Tag,
+    Target,
+    Trash2,
+    TrendingUp,
+    Type,
+    Undo2,
+    X,
+} from "lucide-react";
+import CryptoChart from "./components/CryptoChart";
+import GridMiniChart, { ScannerCardItem } from "./components/GridMiniChart";
+import { ChartDrawing, ChartToolId } from "./lib/drawingPrimitive";
+import {
+    ChartMetrics,
+    DEFAULT_INDICATORS,
+    IndicatorToggles,
+    PredictionSummary,
+    PriceLineItem,
+    calculatePredictionLevels,
+    formatPrice,
+} from "./lib/indicators";
+import {
+    CANDIDATE_INSTRUMENTS,
+    InstrumentDef,
+    MARKET_CATEGORIES,
+    MarketFeedStatus,
+    TIMEFRAMES,
+    Timeframe,
+    getCurrencySymbol,
+} from "./lib/markets";
+
+interface IndicatorOption {
+    key: keyof IndicatorToggles;
+    label: string;
+    group: "Overlay" | "Oscillator";
+    color: string;
+}
+
+const INDICATOR_OPTIONS: readonly IndicatorOption[] = [
+    { key: "ema20", label: "EMA 20", group: "Overlay", color: "#38bdf8" },
+    { key: "ema50", label: "EMA 50", group: "Overlay", color: "#f59e0b" },
+    { key: "ema200", label: "EMA 200", group: "Overlay", color: "#a855f7" },
+    { key: "sma20", label: "SMA 20", group: "Overlay", color: "#ec4899" },
+    {
+        key: "bollingerBands",
+        label: "Bollinger Bands",
+        group: "Overlay",
+        color: "#818cf8",
+    },
+    { key: "vwap", label: "VWAP", group: "Overlay", color: "#14b8a6" },
+    { key: "rsi14", label: "RSI (14)", group: "Oscillator", color: "#c084fc" },
+    { key: "atr14", label: "ATR (14)", group: "Oscillator", color: "#fb923c" },
+    { key: "macd", label: "MACD", group: "Oscillator", color: "#38bdf8" },
+];
+
+type OpenMenu = "symbol" | "timeframe" | "indicators" | "lines" | "tools" | null;
+
+type ToolCategory =
+    | "Pointers & Measurement"
+    | "Lines & Channels"
+    | "Fibonacci & Harmonics"
+    | "Shapes & Annotations";
+
+const TOOL_CATEGORIES: readonly ToolCategory[] = [
+    "Pointers & Measurement",
+    "Lines & Channels",
+    "Fibonacci & Harmonics",
+    "Shapes & Annotations",
+];
+
+interface ToolOption {
+    id: ChartToolId;
+    label: string;
+    hint: string;
+    category: ToolCategory;
+    clicks: 1 | 2 | 3 | 4 | 0;
+}
+
+const TOOL_OPTIONS: readonly ToolOption[] = [
+    // Pointers & Measurement
+    {
+        id: "cursor",
+        label: "Cursor / Crosshair",
+        hint: "Inspect OHLCV and pan/zoom chart",
+        category: "Pointers & Measurement",
+        clicks: 0,
+    },
+    {
+        id: "measure",
+        label: "Price & % Ruler (Measure)",
+        hint: "Click 2 points to measure price delta, % & bars",
+        category: "Pointers & Measurement",
+        clicks: 2,
+    },
+    {
+        id: "dateRange",
+        label: "Date / Bar Range Measure",
+        hint: "Click 2 bars to measure bar count & duration",
+        category: "Pointers & Measurement",
+        clicks: 2,
+    },
+    {
+        id: "longPosition",
+        label: "Long Position (Risk/Reward)",
+        hint: "Click entry price for ATR-sized TP/SL R:R box",
+        category: "Pointers & Measurement",
+        clicks: 1,
+    },
+    {
+        id: "shortPosition",
+        label: "Short Position (Risk/Reward)",
+        hint: "Click entry price for ATR-sized TP/SL R:R box",
+        category: "Pointers & Measurement",
+        clicks: 1,
+    },
+
+    // Lines & Channels
+    {
+        id: "trendline",
+        label: "Trendline",
+        hint: "Click 2 points to draw a diagonal trendline",
+        category: "Lines & Channels",
+        clicks: 2,
+    },
+    {
+        id: "extendedRay",
+        label: "Extended Trendline / Ray",
+        hint: "Click 2 points to extend trendline to edge",
+        category: "Lines & Channels",
+        clicks: 2,
+    },
+    {
+        id: "horizontalLine",
+        label: "Horizontal Line",
+        hint: "Click a price level for a full-width line",
+        category: "Lines & Channels",
+        clicks: 1,
+    },
+    {
+        id: "horizontalRay",
+        label: "Horizontal Ray",
+        hint: "Click a point to project a ray rightwards",
+        category: "Lines & Channels",
+        clicks: 1,
+    },
+    {
+        id: "verticalLine",
+        label: "Vertical Line",
+        hint: "Click a bar to mark a vertical time line",
+        category: "Lines & Channels",
+        clicks: 1,
+    },
+    {
+        id: "parallelChannel",
+        label: "Parallel Channel",
+        hint: "Click 2 trend points, then click channel width",
+        category: "Lines & Channels",
+        clicks: 3,
+    },
+    {
+        id: "disjointChannel",
+        label: "Disjoint Channel",
+        hint: "Click 2 points for line 1, then 2 points for line 2",
+        category: "Lines & Channels",
+        clicks: 4,
+    },
+    {
+        id: "regressionTrend",
+        label: "Regression Trend",
+        hint: "Click 2 bars for OLS regression ±2σ channel",
+        category: "Lines & Channels",
+        clicks: 2,
+    },
+
+    // Fibonacci & Harmonics
+    {
+        id: "fibRetracement",
+        label: "Fib Retracement",
+        hint: "Click swing high & low for 0%–100% Fib levels",
+        category: "Fibonacci & Harmonics",
+        clicks: 2,
+    },
+    {
+        id: "fibExtension",
+        label: "Fib Extension",
+        hint: "Click swing A, swing B, and retracement C",
+        category: "Fibonacci & Harmonics",
+        clicks: 3,
+    },
+    {
+        id: "fibChannel",
+        label: "Fib Channel",
+        hint: "Click 2 base points, then click Fib offset height",
+        category: "Fibonacci & Harmonics",
+        clicks: 3,
+    },
+    {
+        id: "fibTimeZone",
+        label: "Fib Time Zone",
+        hint: "Click 2 bars to project Fib sequence intervals",
+        category: "Fibonacci & Harmonics",
+        clicks: 2,
+    },
+    {
+        id: "pitchfork",
+        label: "Pitchfork",
+        hint: "Click pivot origin, then swing high & swing low",
+        category: "Fibonacci & Harmonics",
+        clicks: 3,
+    },
+
+    // Shapes & Annotations
+    {
+        id: "rectangle",
+        label: "Rectangle / Zone Box",
+        hint: "Click 2 corners to draw a supply/demand box",
+        category: "Shapes & Annotations",
+        clicks: 2,
+    },
+    {
+        id: "brush",
+        label: "Brush / Freehand",
+        hint: "Click and drag on the chart to sketch freehand",
+        category: "Shapes & Annotations",
+        clicks: 0,
+    },
+    {
+        id: "arrow",
+        label: "Arrow Marker",
+        hint: "Click tail and tip to draw a directional arrow",
+        category: "Shapes & Annotations",
+        clicks: 2,
+    },
+    {
+        id: "callout",
+        label: "Callout Note",
+        hint: "Click chart to place a labeled callout box",
+        category: "Shapes & Annotations",
+        clicks: 1,
+    },
+    {
+        id: "priceLabel",
+        label: "Price Label",
+        hint: "Click chart to pin an exact price badge",
+        category: "Shapes & Annotations",
+        clicks: 1,
+    },
+    {
+        id: "textNote",
+        label: "Text Note",
+        hint: "Click chart to place custom note text",
+        category: "Shapes & Annotations",
+        clicks: 1,
+    },
+];
+
+function renderToolIcon(id: ChartToolId) {
+    switch (id) {
+        case "cursor":
+            return <MousePointer className="w-3.5 h-3.5 text-slate-300" />;
+        case "measure":
+            return <Ruler className="w-3.5 h-3.5 text-emerald-400" />;
+        case "dateRange":
+            return <Calendar className="w-3.5 h-3.5 text-sky-400" />;
+        case "longPosition":
+            return <ArrowUpRight className="w-3.5 h-3.5 text-emerald-400" />;
+        case "shortPosition":
+            return <ArrowDownRight className="w-3.5 h-3.5 text-rose-400" />;
+        case "trendline":
+        case "extendedRay":
+            return <TrendingUp className="w-3.5 h-3.5 text-sky-400" />;
+        case "horizontalLine":
+        case "horizontalRay":
+            return <Minus className="w-3.5 h-3.5 text-cyan-400" />;
+        case "verticalLine":
+            return <Minus className="w-3.5 h-3.5 text-violet-400 rotate-90" />;
+        case "parallelChannel":
+        case "disjointChannel":
+            return <Layers className="w-3.5 h-3.5 text-sky-400" />;
+        case "regressionTrend":
+            return <Activity className="w-3.5 h-3.5 text-teal-400" />;
+        case "fibRetracement":
+        case "fibExtension":
+        case "fibChannel":
+            return <SlidersHorizontal className="w-3.5 h-3.5 text-amber-400" />;
+        case "fibTimeZone":
+            return <Clock className="w-3.5 h-3.5 text-amber-400" />;
+        case "pitchfork":
+            return <GitFork className="w-3.5 h-3.5 text-sky-300" />;
+        case "rectangle":
+            return <Square className="w-3.5 h-3.5 text-sky-400" />;
+        case "brush":
+            return <Brush className="w-3.5 h-3.5 text-amber-400" />;
+        case "arrow":
+            return <ArrowRight className="w-3.5 h-3.5 text-amber-400" />;
+        case "callout":
+            return <MessageSquare className="w-3.5 h-3.5 text-amber-300" />;
+        case "priceLabel":
+            return <Tag className="w-3.5 h-3.5 text-sky-300" />;
+        case "textNote":
+            return <Type className="w-3.5 h-3.5 text-slate-200" />;
+    }
+}
+
+function statusBadgeClasses(status: MarketFeedStatus): string {
+    switch (status) {
+        case "LIVE":
+            return "border-emerald-500/30 bg-emerald-500/10 text-emerald-400";
+        case "PRE-MARKET":
+        case "AFTER-HOURS":
+            return "border-sky-500/30 bg-sky-500/10 text-sky-300";
+        case "MARKET CLOSED":
+            return "border-slate-600/50 bg-slate-800/80 text-slate-300";
+        case "ERROR":
+            return "border-rose-500/30 bg-rose-500/10 text-rose-400";
+        default:
+            return "border-amber-500/30 bg-amber-500/10 text-amber-400";
+    }
+}
+
+export default function HomePage() {
+    const [instruments, setInstruments] = useState<InstrumentDef[]>([
+        ...CANDIDATE_INSTRUMENTS,
+    ]);
+    const [catalogVerified, setCatalogVerified] = useState(false);
+    const [excludedSymbols, setExcludedSymbols] = useState<string[]>([]);
+
+    const [activeSymbol, setActiveSymbol] = useState<string>("BTCUSDT");
+    const [timeframe, setTimeframe] = useState<Timeframe>("15m");
+    const [livePrice, setLivePrice] = useState<number | null>(null);
+    const [metrics, setMetrics] = useState<ChartMetrics | null>(null);
+    const [marketStatus, setMarketStatus] =
+        useState<MarketFeedStatus>("CONNECTING");
+
+    const [indicators, setIndicators] =
+        useState<IndicatorToggles>(DEFAULT_INDICATORS);
+    const [showVolume, setShowVolume] = useState<boolean>(true);
+    const [showLiquidity, setShowLiquidity] = useState<boolean>(false);
+    const [showSupportResistance, setShowSupportResistance] =
+        useState<boolean>(false);
+    const [customLines, setCustomLines] = useState<PriceLineItem[]>([]);
+    const [prediction, setPrediction] = useState<{
+        summary: PredictionSummary;
+        lines: PriceLineItem[];
+    } | null>(null);
+
+    const [openMenu, setOpenMenu] = useState<OpenMenu>(null);
+    const [symbolQuery, setSymbolQuery] = useState("");
+    const [customPriceInput, setCustomPriceInput] = useState("");
+    const [activeTool, setActiveTool] = useState<ChartToolId>("cursor");
+    const [drawings, setDrawings] = useState<ChartDrawing[]>([]);
+    const [hideDrawings, setHideDrawings] = useState(false);
+    const [toolPendingSteps, setToolPendingSteps] = useState(0);
+    const [calloutText, setCalloutText] = useState("");
+
+    const [viewMode, setViewMode] = useState<"single" | "grid">("single");
+    const [scannerData, setScannerData] = useState<{
+        seq: number;
+        loading: boolean;
+        error: string | null;
+        timeframe: Timeframe | null;
+        buying: ScannerCardItem[];
+        selling: ScannerCardItem[];
+        openMarkets: string[];
+        closedMarkets: string[];
+        scannedCount: number;
+        validCount: number;
+    }>({
+        seq: 0,
+        loading: false,
+        error: null,
+        timeframe: null,
+        buying: [],
+        selling: [],
+        openMarkets: [],
+        closedMarkets: [],
+        scannedCount: 0,
+        validCount: 0,
+    });
+    const menuContainerRef = useRef<HTMLDivElement | null>(null);
+
+    // Validate real symbols via /api/market?action=catalog so only verified live tickers appear
+    useEffect(() => {
+        let cancelled = false;
+        async function validateCatalog() {
+            try {
+                const res = await fetch("/api/market?action=catalog", {
+                    cache: "no-store",
+                });
+                if (!res.ok) return;
+                const data = (await res.json()) as {
+                    instruments?: InstrumentDef[];
+                };
+                if (
+                    cancelled ||
+                    !Array.isArray(data.instruments) ||
+                    data.instruments.length === 0
+                ) {
+                    return;
+                }
+                const verified = data.instruments;
+                setInstruments(verified);
+                setCatalogVerified(true);
+
+                setActiveSymbol((prev) =>
+                    verified.some((item) => item.symbol === prev)
+                        ? prev
+                        : verified[0].symbol
+                );
+            } catch {
+                // Individual instrument fetches in CryptoChart also enforce strict live-only checks
+            }
+        }
+
+        void validateCatalog();
+        return () => {
+            cancelled = true;
+        };
+    }, []);
+
+    // Close open popovers on outside click or Escape
+    useEffect(() => {
+        const handlePointerDown = (e: MouseEvent) => {
+            if (
+                menuContainerRef.current &&
+                !menuContainerRef.current.contains(e.target as Node)
+            ) {
+                setOpenMenu(null);
+            }
+        };
+        const handleKeyDown = (e: KeyboardEvent) => {
+            if (e.key === "Escape") {
+                setOpenMenu(null);
+                setActiveTool("cursor");
+            }
+        };
+
+        document.addEventListener("mousedown", handlePointerDown);
+        document.addEventListener("keydown", handleKeyDown);
+        return () => {
+            document.removeEventListener("mousedown", handlePointerDown);
+            document.removeEventListener("keydown", handleKeyDown);
+        };
+    }, []);
+
+    const availableInstruments = useMemo(() => {
+        if (excludedSymbols.length === 0) return instruments;
+        return instruments.filter((i) => !excludedSymbols.includes(i.symbol));
+    }, [instruments, excludedSymbols]);
+
+    const activeInstrument = useMemo(() => {
+        return (
+            availableInstruments.find((i) => i.symbol === activeSymbol) ??
+            availableInstruments[0] ??
+            CANDIDATE_INSTRUMENTS[0]
+        );
+    }, [availableInstruments, activeSymbol]);
+
+    const filteredInstrumentsByCategory = useMemo(() => {
+        const q = symbolQuery.trim().toLowerCase();
+        return MARKET_CATEGORIES.map((category) => {
+            const items = availableInstruments.filter((inst) => {
+                if (inst.category !== category) return false;
+                if (!q) return true;
+                return (
+                    inst.symbol.toLowerCase().includes(q) ||
+                    inst.displaySymbol.toLowerCase().includes(q) ||
+                    inst.name.toLowerCase().includes(q)
+                );
+            });
+            return { category, items };
+        }).filter((group) => group.items.length > 0);
+    }, [availableInstruments, symbolQuery]);
+
+    const handleInstrumentUnavailable = useCallback((failedSymbol: string) => {
+        setExcludedSymbols((prev) =>
+            prev.includes(failedSymbol) ? prev : [...prev, failedSymbol]
+        );
+    }, []);
+
+    const runMomentumScan = useCallback(async (tf: Timeframe) => {
+        setScannerData((prev) => ({
+            ...prev,
+            loading: true,
+            error: null,
+        }));
+        try {
+            const res = await fetch(
+                `/api/market?action=scanner&timeframe=${encodeURIComponent(tf)}`,
+                { cache: "no-store" }
+            );
+            const data = (await res.json()) as {
+                buying?: ScannerCardItem[];
+                selling?: ScannerCardItem[];
+                openMarkets?: string[];
+                closedMarkets?: string[];
+                scannedCount?: number;
+                validCount?: number;
+                error?: string;
+            };
+            if (!res.ok) {
+                throw new Error(data.error || `Scanner HTTP ${res.status}`);
+            }
+            setScannerData((prev) => ({
+                seq: prev.seq + 1,
+                loading: false,
+                error: null,
+                timeframe: tf,
+                buying: Array.isArray(data.buying) ? data.buying : [],
+                selling: Array.isArray(data.selling) ? data.selling : [],
+                openMarkets: Array.isArray(data.openMarkets)
+                    ? data.openMarkets
+                    : [],
+                closedMarkets: Array.isArray(data.closedMarkets)
+                    ? data.closedMarkets
+                    : [],
+                scannedCount: data.scannedCount ?? 0,
+                validCount: data.validCount ?? 0,
+            }));
+        } catch (err) {
+            const msg =
+                err instanceof Error
+                    ? err.message
+                    : "Failed to scan live market momentum";
+            setScannerData((prev) => ({
+                ...prev,
+                loading: false,
+                error: msg,
+            }));
+        }
+    }, []);
+
+    const handleToggleSwitchSymbolView = useCallback(() => {
+        setOpenMenu(null);
+        setViewMode((prev) => {
+            const next = prev === "single" ? "grid" : "single";
+            if (next === "grid") {
+                void runMomentumScan(timeframe);
+            }
+            return next;
+        });
+    }, [runMomentumScan, timeframe]);
+
+    const handleSelectFromGrid = useCallback(
+        (nextSymbol: string) => {
+            setViewMode("single");
+            if (nextSymbol !== activeSymbol) {
+                setActiveSymbol(nextSymbol);
+                setLivePrice(null);
+                setMetrics(null);
+                setCustomLines([]);
+                setPrediction(null);
+                setDrawings([]);
+                setToolPendingSteps(0);
+            }
+        },
+        [activeSymbol]
+    );
+
+    const handleSymbolChange = useCallback(
+        (nextSymbol: string) => {
+            setOpenMenu(null);
+            setSymbolQuery("");
+            if (nextSymbol === activeSymbol) return;
+            setActiveSymbol(nextSymbol);
+            setLivePrice(null);
+            setMetrics(null);
+            setCustomLines([]);
+            setPrediction(null);
+            setDrawings([]);
+            setToolPendingSteps(0);
+        },
+        [activeSymbol]
+    );
+
+    const handleTimeframeChange = useCallback(
+        (nextTf: Timeframe) => {
+            setOpenMenu(null);
+            if (nextTf === timeframe) return;
+            setTimeframe(nextTf);
+            setPrediction(null);
+            setDrawings([]);
+            setToolPendingSteps(0);
+            if (viewMode === "grid") {
+                void runMomentumScan(nextTf);
+            }
+        },
+        [timeframe, viewMode, runMomentumScan]
+    );
+
+    const handleAddDrawing = useCallback((drawing: ChartDrawing) => {
+        setDrawings((prev) => [...prev, drawing]);
+    }, []);
+
+    const handleUndoDrawing = useCallback(() => {
+        setDrawings((prev) => prev.slice(0, -1));
+    }, []);
+
+    const handleClearDrawings = useCallback(() => {
+        setDrawings([]);
+        setToolPendingSteps(0);
+        setOpenMenu(null);
+    }, []);
+
+    const handleSelectTool = useCallback((toolId: ChartToolId) => {
+        setActiveTool(toolId);
+        setToolPendingSteps(0);
+        setOpenMenu(null);
+    }, []);
+
+    const toggleIndicator = useCallback((key: keyof IndicatorToggles) => {
+        setIndicators((prev) => ({
+            ...prev,
+            [key]: !prev[key],
+        }));
+    }, []);
+
+    const handleAddLineAtCurrentPrice = useCallback(() => {
+        if (livePrice === null || !Number.isFinite(livePrice)) return;
+        const curr = getCurrencySymbol(activeInstrument.currency);
+        const id = `custom-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+        setCustomLines((prev) => [
+            ...prev,
+            {
+                id,
+                label: `Line @ ${curr}${formatPrice(livePrice)}`,
+                price: livePrice,
+                color: "#38bdf8",
+                lineStyle: "dashed",
+                lineWidth: 1,
+                kind: "custom",
+            },
+        ]);
+        setOpenMenu(null);
+    }, [livePrice, activeInstrument.currency]);
+
+    const handleAddCustomPriceLine = useCallback(
+        (e: React.FormEvent) => {
+            e.preventDefault();
+            const parsed = parseFloat(customPriceInput);
+            if (!Number.isFinite(parsed) || parsed <= 0) return;
+            const curr = getCurrencySymbol(activeInstrument.currency);
+            const id = `custom-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+            setCustomLines((prev) => [
+                ...prev,
+                {
+                    id,
+                    label: `Custom ${curr}${formatPrice(parsed)}`,
+                    price: parsed,
+                    color: "#38bdf8",
+                    lineStyle: "dashed",
+                    lineWidth: 1,
+                    kind: "custom",
+                },
+            ]);
+            setCustomPriceInput("");
+        },
+        [customPriceInput, activeInstrument.currency]
+    );
+
+    const handleGeneratePrediction = useCallback(() => {
+        if (!metrics || !Number.isFinite(metrics.price) || metrics.price <= 0) {
+            return;
+        }
+        const result = calculatePredictionLevels(metrics, timeframe);
+        setPrediction(result);
+        setOpenMenu(null);
+    }, [metrics, timeframe]);
+
+    const handleClearCustomLines = useCallback(() => {
+        setCustomLines([]);
+        setShowSupportResistance(false);
+    }, []);
+
+    const handleClearAllOverlays = useCallback(() => {
+        setCustomLines([]);
+        setShowSupportResistance(false);
+        setShowLiquidity(false);
+        setPrediction(null);
+        setOpenMenu(null);
+    }, []);
+
+    const supportResistanceLines = useMemo<PriceLineItem[]>(() => {
+        if (!showSupportResistance || !metrics) return [];
+        const lines: PriceLineItem[] = [];
+
+        metrics.resistances.slice(0, 2).forEach((price, idx) => {
+            lines.push({
+                id: `sr-r-${idx}`,
+                label: `R${idx + 1}`,
+                price,
+                color: "#f97316",
+                lineStyle: "dotted",
+                lineWidth: 1,
+                kind: "resistance",
+            });
+        });
+
+        metrics.supports.slice(0, 2).forEach((price, idx) => {
+            lines.push({
+                id: `sr-s-${idx}`,
+                label: `S${idx + 1}`,
+                price,
+                color: "#06b6d4",
+                lineStyle: "dotted",
+                lineWidth: 1,
+                kind: "support",
+            });
+        });
+
+        return lines;
+    }, [showSupportResistance, metrics]);
+
+    const liquidityLines = useMemo<PriceLineItem[]>(() => {
+        if (!showLiquidity || !metrics) return [];
+        return metrics.liquidityLines;
+    }, [showLiquidity, metrics]);
+
+    const allPriceLines = useMemo<PriceLineItem[]>(() => {
+        return [
+            ...supportResistanceLines,
+            ...liquidityLines,
+            ...customLines,
+            ...(prediction?.lines ?? []),
+        ];
+    }, [supportResistanceLines, liquidityLines, customLines, prediction]);
+
+    const activeIndicatorCount = useMemo(
+        () => Object.values(indicators).filter(Boolean).length,
+        [indicators]
+    );
+
+    const activeLineCount =
+        customLines.length +
+        supportResistanceLines.length +
+        (prediction ? prediction.lines.length : 0);
+
+    const currencySymbol = getCurrencySymbol(activeInstrument.currency);
+
+    return (
+        <main className="h-screen w-screen overflow-hidden flex flex-col bg-[#060a12] text-slate-100 select-none">
+            {/* Compact Top Trading Terminal Toolbar */}
+            <header
+                ref={menuContainerRef}
+                className="relative z-30 flex flex-wrap items-center justify-between gap-2 px-3 py-2 bg-[#0b101b] border-b border-slate-800"
             >
-              Templates
-            </a>{" "}
-            or the{" "}
-            <a
-              href="https://nextjs.org/learn?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              className="font-medium text-zinc-950 dark:text-zinc-50"
-            >
-              Learning
-            </a>{" "}
-            center.
-          </p>
-        </div>
-        <div className="flex flex-col gap-4 text-base font-medium sm:flex-row">
-          <a
-            className="flex h-12 w-full items-center justify-center gap-2 rounded-full bg-foreground px-5 text-background transition-colors hover:bg-[#383838] dark:hover:bg-[#ccc] md:w-[158px]"
-            href="https://vercel.com/new?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            <Image
-              className="dark:invert h-[14px] w-4"
-              src="/vercel.svg"
-              alt="Vercel logomark"
-              width={16}
-              height={14}
-            />
-            Deploy Now
-          </a>
-          <a
-            className="flex h-12 w-full items-center justify-center rounded-full border border-solid border-black/[.08] px-5 transition-colors hover:border-transparent hover:bg-black/[.04] dark:border-white/[.145] dark:hover:bg-[#1a1a1a] md:w-[158px]"
-            href="https://nextjs.org/docs?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            Documentation
-          </a>
-        </div>
-      </main>
-    </div>
-  );
+                {/* Left: Brand + Symbol Dropdown + Live Price + Status */}
+                <div className="flex flex-wrap items-center gap-2.5">
+                    <div className="flex items-center gap-1.5 text-slate-200 pr-2 border-r border-slate-800">
+                        <CandlestickChart className="w-4 h-4 text-emerald-400" />
+                        <span className="text-xs font-bold tracking-wider uppercase text-slate-300 hidden sm:inline">
+                            Terminal
+                        </span>
+                    </div>
+
+                    {/* Symbol Dropdown */}
+                    <div className="relative">
+                        <button
+                            type="button"
+                            onClick={() =>
+                                setOpenMenu((m) =>
+                                    m === "symbol" ? null : "symbol"
+                                )
+                            }
+                            className={`inline-flex items-center gap-2 px-2.5 py-1.5 rounded text-xs font-semibold border transition-colors ${openMenu === "symbol"
+                                    ? "bg-[#11192b] border-slate-600 text-white"
+                                    : "bg-[#0d1322] border-slate-800 text-slate-100 hover:border-slate-700"
+                                }`}
+                        >
+                            <span>{activeInstrument.displaySymbol}</span>
+                            <span className="text-[10px] font-mono px-1 py-0.2 rounded bg-slate-800 text-slate-400">
+                                {activeInstrument.category === "Indian Market"
+                                    ? "NSE"
+                                    : activeInstrument.category === "US Market"
+                                        ? "US"
+                                        : "SPOT"}
+                            </span>
+                            <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
+                        </button>
+
+                        {openMenu === "symbol" && (
+                            <div className="absolute left-0 mt-1.5 w-80 bg-[#0d1322] border border-slate-700 rounded-md shadow-xl z-50 p-2">
+                                <div className="relative mb-2">
+                                    <Search className="w-3.5 h-3.5 text-slate-500 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                                    <input
+                                        type="text"
+                                        value={symbolQuery}
+                                        onChange={(e) =>
+                                            setSymbolQuery(e.target.value)
+                                        }
+                                        placeholder="Search Crypto, US, NSE..."
+                                        autoFocus
+                                        className="w-full bg-[#070b13] border border-slate-700 rounded pl-8 pr-2.5 py-1.5 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-sky-500"
+                                    />
+                                </div>
+
+                                <div className="max-h-80 overflow-y-auto space-y-2 pr-0.5">
+                                    {filteredInstrumentsByCategory.length ===
+                                        0 ? (
+                                        <div className="px-2 py-4 text-center text-xs text-slate-500">
+                                            No live instruments match &ldquo;
+                                            {symbolQuery}&rdquo;
+                                        </div>
+                                    ) : (
+                                        filteredInstrumentsByCategory.map(
+                                            (group) => (
+                                                <div key={group.category}>
+                                                    <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-slate-500 border-b border-slate-800/80 mb-1">
+                                                        {group.category}
+                                                    </div>
+                                                    <div className="space-y-0.5">
+                                                        {group.items.map(
+                                                            (inst) => {
+                                                                const isSelected =
+                                                                    inst.symbol ===
+                                                                    activeInstrument.symbol;
+                                                                return (
+                                                                    <button
+                                                                        key={
+                                                                            inst.symbol
+                                                                        }
+                                                                        type="button"
+                                                                        onClick={() =>
+                                                                            handleSymbolChange(
+                                                                                inst.symbol
+                                                                            )
+                                                                        }
+                                                                        className={`w-full flex items-center justify-between px-2 py-1.5 rounded text-xs transition-colors ${isSelected
+                                                                                ? "bg-slate-800 text-white"
+                                                                                : "text-slate-300 hover:bg-slate-800/50"
+                                                                            }`}
+                                                                    >
+                                                                        <div className="flex flex-col items-start text-left">
+                                                                            <span className="font-semibold">
+                                                                                {
+                                                                                    inst.displaySymbol
+                                                                                }
+                                                                            </span>
+                                                                            <span className="text-[10px] text-slate-500">
+                                                                                {
+                                                                                    inst.name
+                                                                                }
+                                                                            </span>
+                                                                        </div>
+                                                                        <div className="flex items-center gap-1.5">
+                                                                            <span className="text-[10px] font-mono text-slate-400">
+                                                                                {
+                                                                                    inst.currency
+                                                                                }
+                                                                            </span>
+                                                                            {inst.marketStatus && (
+                                                                                <span
+                                                                                    className={`text-[9px] font-mono px-1.5 py-0.5 rounded border ${statusBadgeClasses(
+                                                                                        inst.marketStatus
+                                                                                    )}`}
+                                                                                >
+                                                                                    {inst.marketStatus ===
+                                                                                        "LIVE"
+                                                                                        ? "LIVE"
+                                                                                        : "CLOSED"}
+                                                                                </span>
+                                                                            )}
+                                                                        </div>
+                                                                    </button>
+                                                                );
+                                                            }
+                                                        )}
+                                                    </div>
+                                                </div>
+                                            )
+                                        )
+                                    )}
+                                </div>
+
+                                <div className="mt-2 pt-1.5 border-t border-slate-800 flex items-center justify-between px-1 text-[10px] text-slate-500 font-mono">
+                                    <span>
+                                        {catalogVerified
+                                            ? `${availableInstruments.length} live instruments`
+                                            : "Verifying live endpoints..."}
+                                    </span>
+                                    <span>Real OHLCV only</span>
+                                </div>
+                            </div>
+                        )}
+                    </div>
+
+                    {/* Switch Symbol / 6-Chart Momentum Grid Toggle */}
+                    <button
+                        type="button"
+                        onClick={handleToggleSwitchSymbolView}
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded text-xs font-semibold border transition-colors ${
+                            viewMode === "grid"
+                                ? "bg-sky-500 text-slate-950 border-sky-400 hover:bg-sky-400"
+                                : "bg-[#0d1322] border-slate-700 text-slate-200 hover:border-sky-500/60 hover:text-sky-300"
+                        }`}
+                        title={
+                            viewMode === "grid"
+                                ? "Return to single full-screen chart"
+                                : "Scan live markets and open Top 3 Buying vs Top 3 Selling 6-chart grid"
+                        }
+                    >
+                        {viewMode === "grid" ? (
+                            <>
+                                <ArrowLeft className="w-3.5 h-3.5" />
+                                <span>Back to Single Chart</span>
+                            </>
+                        ) : (
+                            <>
+                                <svg
+                                    viewBox="0 0 24 24"
+                                    fill="none"
+                                    stroke="currentColor"
+                                    strokeWidth="2.2"
+                                    strokeLinecap="round"
+                                    strokeLinejoin="round"
+                                    className="w-3.5 h-3.5 text-sky-400"
+                                    aria-hidden="true"
+                                >
+                                    <path d="M21 12a9 9 0 0 0-15.5-6.3L3 8" />
+                                    <path d="M3 3v5h5" />
+                                    <path d="M3 12a9 9 0 0 0 15.5 6.3L21 16" />
+                                    <path d="M16 16h5v5" />
+                                </svg>
+                                <span>Switch Symbol</span>
+                            </>
+                        )}
+                    </button>
+
+                    {/* Live Price & Market Status */}
+                    <div className="flex items-center gap-2 pl-1">
+                        <span className="text-sm font-mono font-semibold text-emerald-400 tabular-nums">
+                            {livePrice !== null
+                                ? `${currencySymbol}${formatPrice(livePrice)}`
+                                : "—"}
+                        </span>
+                        <span
+                            className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-mono uppercase border ${statusBadgeClasses(
+                                marketStatus
+                            )}`}
+                        >
+                            <Activity className="w-2.5 h-2.5" />
+                            {marketStatus}
+                        </span>
+                    </div>
+                </div>
+
+                {/* Right: Timeframe Dropdown + Indicators + Lines + Volume + Liquidity + Prediction */}
+                <div className="flex flex-wrap items-center gap-1.5">
+                    {/* Timeframe Dropdown */}
+                    <div className="relative">
+                        <button
+                            type="button"
+                            onClick={() =>
+                                setOpenMenu((m) =>
+                                    m === "timeframe" ? null : "timeframe"
+                                )
+                            }
+                            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded text-xs font-mono font-semibold border transition-colors ${openMenu === "timeframe"
+                                    ? "bg-[#11192b] border-slate-600 text-sky-300"
+                                    : "bg-[#0d1322] border-slate-800 text-slate-200 hover:border-slate-700"
+                                }`}
+                        >
+                            <span>{timeframe}</span>
+                            <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
+                        </button>
+
+                        {openMenu === "timeframe" && (
+                            <div className="absolute right-0 mt-1.5 w-36 bg-[#0d1322] border border-slate-700 rounded-md shadow-xl z-50 p-1.5">
+                                <div className="px-2 py-1 mb-1 text-[10px] font-semibold uppercase tracking-wider text-slate-500 border-b border-slate-800">
+                                    Timeframe
+                                </div>
+                                <div className="grid grid-cols-2 gap-1">
+                                    {TIMEFRAMES.map((tf) => {
+                                        const active = tf === timeframe;
+                                        return (
+                                            <button
+                                                key={tf}
+                                                type="button"
+                                                onClick={() =>
+                                                    handleTimeframeChange(tf)
+                                                }
+                                                className={`px-2 py-1.5 rounded text-xs font-mono text-center transition-colors ${active
+                                                        ? "bg-sky-500 text-slate-950 font-semibold"
+                                                        : "text-slate-300 hover:bg-slate-800"
+                                                    }`}
+                                            >
+                                                {tf}
+                                            </button>
+                                        );
+                                    })}
+                                </div>
+                            </div>
+                        )}
+                    </div>
+
+                    {/* Indicators Dropdown */}
+                    <div className="relative">
+                        <button
+                            type="button"
+                            onClick={() =>
+                                setOpenMenu((m) =>
+                                    m === "indicators" ? null : "indicators"
+                                )
+                            }
+                            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded text-xs font-medium border transition-colors ${openMenu === "indicators" ||
+                                    activeIndicatorCount > 0
+                                    ? "bg-[#11192b] border-slate-700 text-slate-100"
+                                    : "bg-[#0d1322] border-slate-800 text-slate-300 hover:border-slate-700"
+                                }`}
+                        >
+                            <SlidersHorizontal className="w-3.5 h-3.5 text-sky-400" />
+                            <span>Indicators</span>
+                            {activeIndicatorCount > 0 && (
+                                <span className="px-1.5 py-0.2 rounded bg-sky-500/20 text-sky-300 font-mono text-[10px]">
+                                    {activeIndicatorCount}
+                                </span>
+                            )}
+                            <ChevronDown className="w-3 h-3 text-slate-400" />
+                        </button>
+
+                        {openMenu === "indicators" && (
+                            <div className="absolute right-0 mt-1.5 w-64 bg-[#0d1322] border border-slate-700 rounded-md shadow-xl z-50 p-2">
+                                <div className="flex items-center justify-between px-2 py-1 mb-1 border-b border-slate-800">
+                                    <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                                        Technical Indicators
+                                    </span>
+                                    <button
+                                        type="button"
+                                        onClick={() =>
+                                            setIndicators({
+                                                ema20: false,
+                                                ema50: false,
+                                                ema200: false,
+                                                sma20: false,
+                                                rsi14: false,
+                                                atr14: false,
+                                                macd: false,
+                                                bollingerBands: false,
+                                                vwap: false,
+                                            })
+                                        }
+                                        className="text-[11px] text-slate-400 hover:text-rose-400"
+                                    >
+                                        Clear all
+                                    </button>
+                                </div>
+
+                                <div className="space-y-0.5 max-h-80 overflow-y-auto">
+                                    {INDICATOR_OPTIONS.map((opt) => {
+                                        const active = indicators[opt.key];
+                                        return (
+                                            <button
+                                                key={opt.key}
+                                                type="button"
+                                                onClick={() =>
+                                                    toggleIndicator(opt.key)
+                                                }
+                                                className={`w-full flex items-center justify-between px-2 py-1.5 rounded text-xs transition-colors ${active
+                                                        ? "bg-slate-800/90 text-white"
+                                                        : "text-slate-300 hover:bg-slate-800/50"
+                                                    }`}
+                                            >
+                                                <span className="flex items-center gap-2">
+                                                    <span
+                                                        className="w-2 h-2 rounded-full"
+                                                        style={{
+                                                            backgroundColor:
+                                                                opt.color,
+                                                        }}
+                                                    />
+                                                    <span>{opt.label}</span>
+                                                </span>
+                                                <span className="flex items-center gap-2">
+                                                    <span className="text-[10px] text-slate-500">
+                                                        {opt.group}
+                                                    </span>
+                                                    <span
+                                                        className={`w-3.5 h-3.5 rounded border flex items-center justify-center text-[10px] ${active
+                                                                ? "bg-sky-500 border-sky-400 text-slate-950 font-bold"
+                                                                : "border-slate-600"
+                                                            }`}
+                                                    >
+                                                        {active ? "✓" : ""}
+                                                    </span>
+                                                </span>
+                                            </button>
+                                        );
+                                    })}
+                                </div>
+                            </div>
+                        )}
+                    </div>
+
+                    {/* Lines Dropdown */}
+                    <div className="relative">
+                        <button
+                            type="button"
+                            onClick={() =>
+                                setOpenMenu((m) =>
+                                    m === "lines" ? null : "lines"
+                                )
+                            }
+                            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded text-xs font-medium border transition-colors ${openMenu === "lines" || activeLineCount > 0
+                                    ? "bg-[#11192b] border-slate-700 text-slate-100"
+                                    : "bg-[#0d1322] border-slate-800 text-slate-300 hover:border-slate-700"
+                                }`}
+                        >
+                            <Minus className="w-3.5 h-3.5 text-cyan-400" />
+                            <span>Lines</span>
+                            {activeLineCount > 0 && (
+                                <span className="px-1.5 py-0.2 rounded bg-cyan-500/20 text-cyan-300 font-mono text-[10px]">
+                                    {activeLineCount}
+                                </span>
+                            )}
+                            <ChevronDown className="w-3 h-3 text-slate-400" />
+                        </button>
+
+                        {openMenu === "lines" && (
+                            <div className="absolute right-0 mt-1.5 w-72 bg-[#0d1322] border border-slate-700 rounded-md shadow-xl z-50 p-2.5 space-y-2">
+                                <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400 pb-1 border-b border-slate-800">
+                                    Price Lines & Levels
+                                </div>
+
+                                <button
+                                    type="button"
+                                    disabled={livePrice === null}
+                                    onClick={handleAddLineAtCurrentPrice}
+                                    className="w-full flex items-center justify-between px-2.5 py-1.5 rounded text-xs bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-slate-100 transition-colors"
+                                >
+                                    <span>Add Line @ Live Price</span>
+                                    <span className="font-mono text-sky-400">
+                                        {livePrice !== null
+                                            ? `${currencySymbol}${formatPrice(
+                                                livePrice
+                                            )}`
+                                            : "—"}
+                                    </span>
+                                </button>
+
+                                <form
+                                    onSubmit={handleAddCustomPriceLine}
+                                    className="flex gap-1.5"
+                                >
+                                    <input
+                                        type="number"
+                                        step="any"
+                                        min="0"
+                                        value={customPriceInput}
+                                        onChange={(e) =>
+                                            setCustomPriceInput(e.target.value)
+                                        }
+                                        placeholder="Custom price level..."
+                                        className="flex-1 min-w-0 bg-[#070b13] border border-slate-700 rounded px-2 py-1 text-xs font-mono text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-sky-500"
+                                    />
+                                    <button
+                                        type="submit"
+                                        className="px-2.5 py-1 rounded bg-sky-500 hover:bg-sky-400 text-slate-950 font-semibold text-xs"
+                                    >
+                                        Add
+                                    </button>
+                                </form>
+
+                                <button
+                                    type="button"
+                                    onClick={() =>
+                                        setShowSupportResistance((v) => !v)
+                                    }
+                                    className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded text-xs border transition-colors ${showSupportResistance
+                                            ? "bg-cyan-500/10 border-cyan-500/40 text-cyan-200"
+                                            : "bg-[#090e1a] border-slate-800 text-slate-300 hover:border-slate-700"
+                                        }`}
+                                >
+                                    <span>Support / Resistance</span>
+                                    <span className="font-mono text-[10px] uppercase">
+                                        {showSupportResistance ? "ON" : "OFF"}
+                                    </span>
+                                </button>
+
+                                <div className="pt-1 border-t border-slate-800 flex flex-col gap-1">
+                                    <button
+                                        type="button"
+                                        disabled={
+                                            customLines.length === 0 &&
+                                            !showSupportResistance
+                                        }
+                                        onClick={handleClearCustomLines}
+                                        className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded text-xs text-slate-300 hover:bg-slate-800 disabled:opacity-40"
+                                    >
+                                        <Trash2 className="w-3.5 h-3.5 text-slate-400" />
+                                        <span>Clear Custom / S&R Lines</span>
+                                    </button>
+
+                                    <button
+                                        type="button"
+                                        disabled={
+                                            activeLineCount === 0 &&
+                                            !showLiquidity
+                                        }
+                                        onClick={handleClearAllOverlays}
+                                        className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded text-xs text-rose-300 hover:bg-rose-500/10 disabled:opacity-40"
+                                    >
+                                        <Trash2 className="w-3.5 h-3.5 text-rose-400" />
+                                        <span>Clear All Lines & Predictions</span>
+                                    </button>
+                                </div>
+                            </div>
+                        )}
+                    </div>
+
+                    {/* Tools Dropdown */}
+                    <div className="relative">
+                        <button
+                            type="button"
+                            onClick={() =>
+                                setOpenMenu((m) =>
+                                    m === "tools" ? null : "tools"
+                                )
+                            }
+                            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded text-xs font-medium border transition-colors ${activeTool !== "cursor"
+                                    ? "bg-sky-500/15 border-sky-500/50 text-sky-300"
+                                    : openMenu === "tools" ||
+                                        drawings.length > 0
+                                        ? "bg-[#11192b] border-slate-700 text-slate-100"
+                                        : "bg-[#0d1322] border-slate-800 text-slate-300 hover:border-slate-700"
+                                }`}
+                        >
+                            <Pencil className="w-3.5 h-3.5 text-sky-400" />
+                            <span>
+                                {activeTool === "cursor"
+                                    ? "Tools"
+                                    : TOOL_OPTIONS.find(
+                                        (t) => t.id === activeTool
+                                    )?.label ?? "Tools"}
+                            </span>
+                            {drawings.length > 0 && (
+                                <span className="px-1.5 py-0.2 rounded bg-sky-500/20 text-sky-300 font-mono text-[10px]">
+                                    {drawings.length}
+                                </span>
+                            )}
+                            <ChevronDown className="w-3 h-3 text-slate-400" />
+                        </button>
+
+                        {openMenu === "tools" && (
+                            <div className="absolute right-0 mt-1.5 w-80 bg-[#0d1322] border border-slate-700 rounded-md shadow-xl z-50 p-2">
+                                <div className="flex items-center justify-between px-2 py-1 mb-1 border-b border-slate-800">
+                                    <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                                        Chart &amp; Analysis Tools
+                                    </span>
+                                    {drawings.length > 0 && (
+                                        <span className="text-[10px] font-mono text-slate-400">
+                                            {drawings.length}{" "}
+                                            {hideDrawings ? "hidden" : "active"}
+                                        </span>
+                                    )}
+                                </div>
+
+                                <div className="space-y-2 max-h-96 overflow-y-auto pr-0.5">
+                                    {TOOL_CATEGORIES.map((category) => {
+                                        const groupTools = TOOL_OPTIONS.filter(
+                                            (t) => t.category === category
+                                        );
+                                        return (
+                                            <div key={category}>
+                                                <div className="px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-slate-500 border-b border-slate-800/80 mb-0.5">
+                                                    {category}
+                                                </div>
+                                                <div className="space-y-0.5">
+                                                    {groupTools.map((tool) => {
+                                                        const isActive =
+                                                            activeTool ===
+                                                            tool.id;
+                                                        return (
+                                                            <button
+                                                                key={tool.id}
+                                                                type="button"
+                                                                onClick={() =>
+                                                                    handleSelectTool(
+                                                                        tool.id
+                                                                    )
+                                                                }
+                                                                className={`w-full flex items-center justify-between px-2 py-1.5 rounded text-xs transition-colors ${
+                                                                    isActive
+                                                                        ? "bg-sky-500/15 border border-sky-500/40 text-white"
+                                                                        : "text-slate-300 hover:bg-slate-800/60 border border-transparent"
+                                                                }`}
+                                                            >
+                                                                <span className="flex items-center gap-2 text-left">
+                                                                    {renderToolIcon(
+                                                                        tool.id
+                                                                    )}
+                                                                    <span className="flex flex-col">
+                                                                        <span className="font-medium leading-tight">
+                                                                            {
+                                                                                tool.label
+                                                                            }
+                                                                        </span>
+                                                                        <span className="text-[10px] text-slate-500 leading-tight">
+                                                                            {
+                                                                                tool.hint
+                                                                            }
+                                                                        </span>
+                                                                    </span>
+                                                                </span>
+                                                                {tool.clicks >
+                                                                    0 && (
+                                                                    <span className="text-[10px] font-mono text-slate-500 ml-2 shrink-0">
+                                                                        {
+                                                                            tool.clicks
+                                                                        }
+                                                                        pt
+                                                                    </span>
+                                                                )}
+                                                            </button>
+                                                        );
+                                                    })}
+                                                </div>
+                                            </div>
+                                        );
+                                    })}
+                                </div>
+
+                                <div className="mt-2 pt-1.5 border-t border-slate-800 space-y-1.5">
+                                    <button
+                                        type="button"
+                                        onClick={() =>
+                                            setHideDrawings((h) => !h)
+                                        }
+                                        className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded text-xs border transition-colors ${
+                                            hideDrawings
+                                                ? "bg-amber-500/10 border-amber-500/40 text-amber-300"
+                                                : "bg-[#090e1a] border-slate-800 text-slate-300 hover:border-slate-700"
+                                        }`}
+                                    >
+                                        <span className="inline-flex items-center gap-2">
+                                            {hideDrawings ? (
+                                                <EyeOff className="w-3.5 h-3.5" />
+                                            ) : (
+                                                <Eye className="w-3.5 h-3.5" />
+                                            )}
+                                            <span>Toggle Hide Drawings</span>
+                                        </span>
+                                        <span className="font-mono text-[10px] uppercase">
+                                            {hideDrawings ? "HIDDEN" : "VISIBLE"}
+                                        </span>
+                                    </button>
+
+                                    <div className="flex items-center gap-1.5">
+                                        <button
+                                            type="button"
+                                            disabled={drawings.length === 0}
+                                            onClick={handleUndoDrawing}
+                                            className="flex-1 inline-flex items-center justify-center gap-1.5 px-2 py-1.5 rounded text-xs text-slate-300 bg-slate-800/70 hover:bg-slate-800 disabled:opacity-40"
+                                        >
+                                            <Undo2 className="w-3.5 h-3.5" />
+                                            <span>Undo</span>
+                                        </button>
+                                        <button
+                                            type="button"
+                                            disabled={drawings.length === 0}
+                                            onClick={handleClearDrawings}
+                                            className="flex-1 inline-flex items-center justify-center gap-1.5 px-2 py-1.5 rounded text-xs text-rose-300 bg-rose-500/10 hover:bg-rose-500/20 disabled:opacity-40"
+                                        >
+                                            <Trash2 className="w-3.5 h-3.5 text-rose-400" />
+                                            <span>Clear All Drawings</span>
+                                        </button>
+                                    </div>
+                                </div>
+                            </div>
+                        )}
+                    </div>
+
+                    {/* Volume Toggle */}
+                    <button
+                        type="button"
+                        onClick={() => setShowVolume((v) => !v)}
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded text-xs font-medium border transition-colors ${showVolume
+                                ? "bg-emerald-500/10 border-emerald-500/40 text-emerald-300"
+                                : "bg-[#0d1322] border-slate-800 text-slate-300 hover:border-slate-700"
+                            }`}
+                    >
+                        <BarChart2 className="w-3.5 h-3.5" />
+                        <span>Volume</span>
+                    </button>
+
+                    {/* Liquidity Toggle */}
+                    <button
+                        type="button"
+                        onClick={() => setShowLiquidity((v) => !v)}
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded text-xs font-medium border transition-colors ${showLiquidity
+                                ? "bg-amber-500/10 border-amber-500/40 text-amber-300"
+                                : "bg-[#0d1322] border-slate-800 text-slate-300 hover:border-slate-700"
+                            }`}
+                    >
+                        <Droplets className="w-3.5 h-3.5" />
+                        <span>Liquidity</span>
+                    </button>
+
+                    {/* Prediction Button */}
+                    <button
+                        type="button"
+                        disabled={!metrics}
+                        onClick={handleGeneratePrediction}
+                        className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded text-xs font-semibold border transition-colors disabled:opacity-40 ${prediction
+                                ? "bg-emerald-500/15 border-emerald-500/50 text-emerald-300 hover:bg-emerald-500/25"
+                                : "bg-emerald-500 hover:bg-emerald-400 border-emerald-400 text-slate-950"
+                            }`}
+                    >
+                        <Target className="w-3.5 h-3.5" />
+                        <span>Prediction</span>
+                    </button>
+                </div>
+            </header>
+
+            {/* Docked Prediction Summary Strip (shown when Prediction is active) */}
+            {prediction && (
+                <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 bg-[#090e1a] border-b border-slate-800 text-[11px]">
+                    <div className="flex flex-wrap items-center gap-3 font-mono">
+                        <span
+                            className={`px-1.5 py-0.5 rounded font-semibold uppercase text-[10px] border ${prediction.summary.bias === "Bullish"
+                                    ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-300"
+                                    : "border-rose-500/40 bg-rose-500/10 text-rose-300"
+                                }`}
+                        >
+                            {prediction.summary.bias} ({prediction.summary.confluenceLabel})
+                        </span>
+
+                        <span className="text-slate-400">
+                            Entry ({prediction.summary.timeframe}):{" "}
+                            <span className="text-slate-100 font-semibold">
+                                {currencySymbol}
+                                {formatPrice(prediction.summary.basePrice)}
+                            </span>
+                        </span>
+
+                        <span className="text-emerald-400">
+                            TP1:{" "}
+                            <span className="font-semibold">
+                                {currencySymbol}
+                                {formatPrice(prediction.summary.tp1.price)}
+                            </span>{" "}
+                            ({prediction.summary.tp1.pct >= 0 ? "+" : ""}
+                            {prediction.summary.tp1.pct}%) ·{" "}
+                            <span className="text-emerald-200 font-semibold">
+                                {prediction.summary.tp1.score}/100
+                            </span>
+                        </span>
+
+                        <span className="text-emerald-300/85">
+                            TP2:{" "}
+                            <span className="font-semibold">
+                                {currencySymbol}
+                                {formatPrice(prediction.summary.tp2.price)}
+                            </span>{" "}
+                            ({prediction.summary.tp2.pct >= 0 ? "+" : ""}
+                            {prediction.summary.tp2.pct}%) ·{" "}
+                            <span className="text-emerald-200 font-semibold">
+                                {prediction.summary.tp2.score}/100
+                            </span>
+                        </span>
+
+                        <span className="text-amber-400">
+                            SL1:{" "}
+                            <span className="font-semibold">
+                                {currencySymbol}
+                                {formatPrice(prediction.summary.sl1.price)}
+                            </span>{" "}
+                            ({prediction.summary.sl1.pct >= 0 ? "+" : ""}
+                            {prediction.summary.sl1.pct}%) ·{" "}
+                            <span className="text-amber-200 font-semibold">
+                                {prediction.summary.sl1.score}/100
+                            </span>
+                        </span>
+
+                        <span className="text-rose-400">
+                            SL2:{" "}
+                            <span className="font-semibold">
+                                {currencySymbol}
+                                {formatPrice(prediction.summary.sl2.price)}
+                            </span>{" "}
+                            ({prediction.summary.sl2.pct >= 0 ? "+" : ""}
+                            {prediction.summary.sl2.pct}%) ·{" "}
+                            <span className="text-rose-200 font-semibold">
+                                {prediction.summary.sl2.score}/100
+                            </span>
+                        </span>
+                    </div>
+
+                    <div className="flex items-center gap-3">
+                        <span className="text-slate-400">
+                            Scores (1–100) are technical probability estimates from ATR, swing structure &amp; EMA/RSI.
+                        </span>
+                        <button
+                            type="button"
+                            onClick={() => setPrediction(null)}
+                            className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300"
+                            title="Clear prediction lines"
+                        >
+                            <X className="w-3 h-3" />
+                            <span>Clear</span>
+                        </button>
+                    </div>
+                </div>
+            )}
+
+            {/* Docked Active Drawing Tool Strip (visible in single view when drawing tool is active) */}
+            {viewMode === "single" && activeTool !== "cursor" && (
+                <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 bg-[#090e1a] border-b border-slate-800 text-[11px]">
+                    <div className="flex flex-wrap items-center gap-2.5">
+                        <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-sky-500/15 border border-sky-500/40 text-sky-300 font-semibold">
+                            {renderToolIcon(activeTool)}
+                            <span>
+                                {
+                                    TOOL_OPTIONS.find(
+                                        (t) => t.id === activeTool
+                                    )?.label
+                                }
+                            </span>
+                        </span>
+
+                        <span className="text-slate-400 font-mono">
+                            {(() => {
+                                const meta = TOOL_OPTIONS.find(
+                                    (t) => t.id === activeTool
+                                );
+                                if (!meta) return "";
+                                if (meta.clicks >= 2) {
+                                    return `Step ${Math.min(
+                                        toolPendingSteps + 1,
+                                        meta.clicks
+                                    )}/${meta.clicks}: ${meta.hint}`;
+                                }
+                                return meta.hint;
+                            })()}
+                        </span>
+
+                        {(activeTool === "callout" ||
+                            activeTool === "textNote") && (
+                            <input
+                                type="text"
+                                value={calloutText}
+                                onChange={(e) => setCalloutText(e.target.value)}
+                                placeholder="Note text (e.g. Breakout)..."
+                                maxLength={40}
+                                className="bg-[#060a12] border border-slate-700 rounded px-2 py-0.5 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-amber-400 w-52"
+                            />
+                        )}
+                    </div>
+
+                    <div className="flex items-center gap-2">
+                        {drawings.length > 0 && (
+                            <>
+                                <button
+                                    type="button"
+                                    onClick={() => setHideDrawings((h) => !h)}
+                                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300"
+                                >
+                                    {hideDrawings ? (
+                                        <Eye className="w-3 h-3" />
+                                    ) : (
+                                        <EyeOff className="w-3 h-3" />
+                                    )}
+                                    <span>
+                                        {hideDrawings ? "Show" : "Hide"}
+                                    </span>
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={handleUndoDrawing}
+                                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300"
+                                >
+                                    <Undo2 className="w-3 h-3" />
+                                    <span>Undo</span>
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={handleClearDrawings}
+                                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-rose-500/10 hover:bg-rose-500/20 text-rose-300 border border-rose-500/30"
+                                >
+                                    <Trash2 className="w-3 h-3" />
+                                    <span>Clear ({drawings.length})</span>
+                                </button>
+                            </>
+                        )}
+                        <button
+                            type="button"
+                            onClick={() => handleSelectTool("cursor")}
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200"
+                        >
+                            <X className="w-3 h-3" />
+                            <span>Cursor (Esc)</span>
+                        </button>
+                    </div>
+                </div>
+            )}
+
+            {/* Main Area: Single Chart OR 6-Chart Momentum Split Grid */}
+            {viewMode === "single" ? (
+                <section className="flex-1 min-h-0 w-full">
+                    <CryptoChart
+                        instrument={activeInstrument}
+                        timeframe={timeframe}
+                        indicators={indicators}
+                        showVolume={showVolume}
+                        priceLines={allPriceLines}
+                        activeTool={activeTool}
+                        drawings={drawings}
+                        hideDrawings={hideDrawings}
+                        calloutText={calloutText}
+                        onAddDrawing={handleAddDrawing}
+                        onToolStepChange={setToolPendingSteps}
+                        onPriceUpdate={setLivePrice}
+                        onMetricsUpdate={setMetrics}
+                        onStatusUpdate={setMarketStatus}
+                        onInstrumentUnavailable={handleInstrumentUnavailable}
+                    />
+                </section>
+            ) : (
+                <section className="flex-1 min-h-0 w-full flex flex-col bg-[#060a12]">
+                    {/* Scanner Sub-bar */}
+                    <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 bg-[#090e1a] border-b border-slate-800 text-[11px] font-mono">
+                        <div className="flex flex-wrap items-center gap-2.5">
+                            <span className="text-slate-200 font-semibold">
+                                Open Markets Live Scan · {timeframe}
+                            </span>
+                            {scannerData.openMarkets.length > 0 && (
+                                <span className="px-1.5 py-0.5 rounded bg-emerald-500/10 border border-emerald-500/30 text-emerald-300">
+                                    Open: {scannerData.openMarkets.join(", ")}
+                                </span>
+                            )}
+                            {scannerData.closedMarkets.length > 0 && (
+                                <span className="px-1.5 py-0.5 rounded bg-slate-800/80 border border-slate-700 text-slate-400">
+                                    Closed (Excluded):{" "}
+                                    {scannerData.closedMarkets.join(", ")}
+                                </span>
+                            )}
+                            {!scannerData.loading &&
+                                scannerData.validCount > 0 && (
+                                    <span className="text-slate-500">
+                                        {scannerData.validCount} live · click
+                                        any card to open
+                                    </span>
+                                )}
+                        </div>
+
+                        <div className="flex items-center gap-2">
+                            <button
+                                type="button"
+                                disabled={scannerData.loading}
+                                onClick={() => void runMomentumScan(timeframe)}
+                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-slate-200"
+                            >
+                                <RefreshCw
+                                    className={`w-3 h-3 ${
+                                        scannerData.loading
+                                            ? "animate-spin"
+                                            : ""
+                                    }`}
+                                />
+                                <span>Refresh Scan</span>
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => setViewMode("single")}
+                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-sky-500/15 border border-sky-500/40 hover:bg-sky-500/25 text-sky-300"
+                            >
+                                <ArrowLeft className="w-3 h-3" />
+                                <span>Single Chart</span>
+                            </button>
+                        </div>
+                    </div>
+
+                    {scannerData.loading ? (
+                        <div className="flex-1 flex items-center justify-center p-6">
+                            <div className="px-4 py-3 rounded bg-[#0d1322] border border-slate-800 text-xs font-mono text-slate-300 flex items-center gap-2.5">
+                                <RefreshCw className="w-4 h-4 text-sky-400 animate-spin" />
+                                <span>
+                                    Scanning live Crypto, US &amp; Indian NSE
+                                    feeds ({timeframe})...
+                                </span>
+                            </div>
+                        </div>
+                    ) : scannerData.error ? (
+                        <div className="flex-1 flex items-center justify-center p-6">
+                            <div className="px-4 py-3 rounded bg-[#140e14] border border-rose-500/40 text-xs font-mono text-rose-300 space-y-2 text-center">
+                                <div>
+                                    Live market scan error: {scannerData.error}
+                                </div>
+                                <button
+                                    type="button"
+                                    onClick={() =>
+                                        void runMomentumScan(timeframe)
+                                    }
+                                    className="px-3 py-1 rounded bg-rose-500/20 border border-rose-500/40 text-rose-200 hover:bg-rose-500/30"
+                                >
+                                    Retry Live Scan
+                                </button>
+                            </div>
+                        </div>
+                    ) : (
+                        <div className="flex-1 min-h-0 p-2 grid grid-cols-1 lg:grid-cols-2 gap-2 overflow-y-auto lg:overflow-hidden">
+                            {/* Left Column (3 rows): Top 3 Buying */}
+                            <div className="grid grid-rows-3 gap-2 min-h-0">
+                                {[0, 1, 2].map((slotIdx) => {
+                                    const card = scannerData.buying[slotIdx];
+                                    if (!card) {
+                                        return (
+                                            <div
+                                                key={`buy-empty-${slotIdx}`}
+                                                className="flex flex-col items-center justify-center rounded border border-dashed border-slate-800 bg-[#080c15] px-4 text-center text-xs font-mono text-slate-500"
+                                            >
+                                                <span className="text-emerald-400/70 font-semibold mb-0.5">
+                                                    Top Buying #{slotIdx + 1}
+                                                </span>
+                                                <span>
+                                                    No additional open live
+                                                    buying-momentum symbol
+                                                    available
+                                                </span>
+                                            </div>
+                                        );
+                                    }
+                                    return (
+                                        <GridMiniChart
+                                            key={`buy-${scannerData.seq}-${card.instrument.symbol}-${timeframe}`}
+                                            item={card}
+                                            timeframe={timeframe}
+                                            rank={slotIdx + 1}
+                                            onSelect={handleSelectFromGrid}
+                                        />
+                                    );
+                                })}
+                            </div>
+
+                            {/* Right Column (3 rows): Top 3 Selling */}
+                            <div className="grid grid-rows-3 gap-2 min-h-0">
+                                {[0, 1, 2].map((slotIdx) => {
+                                    const card = scannerData.selling[slotIdx];
+                                    if (!card) {
+                                        return (
+                                            <div
+                                                key={`sell-empty-${slotIdx}`}
+                                                className="flex flex-col items-center justify-center rounded border border-dashed border-slate-800 bg-[#080c15] px-4 text-center text-xs font-mono text-slate-500"
+                                            >
+                                                <span className="text-rose-400/70 font-semibold mb-0.5">
+                                                    Top Selling #{slotIdx + 1}
+                                                </span>
+                                                <span>
+                                                    No additional open live
+                                                    selling-momentum symbol
+                                                    available
+                                                </span>
+                                            </div>
+                                        );
+                                    }
+                                    return (
+                                        <GridMiniChart
+                                            key={`sell-${scannerData.seq}-${card.instrument.symbol}-${timeframe}`}
+                                            item={card}
+                                            timeframe={timeframe}
+                                            rank={slotIdx + 1}
+                                            onSelect={handleSelectFromGrid}
+                                        />
+                                    );
+                                })}
+                            </div>
+                        </div>
+                    )}
+                </section>
+            )}
+        </main>
+    );
 }

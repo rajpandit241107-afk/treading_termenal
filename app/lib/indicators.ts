@@ -1,0 +1,1032 @@
+import type { HistogramData, LineData, Time } from "lightweight-charts";
+import type { OHLCVCandle, Timeframe } from "./markets";
+
+export type { OHLCVCandle, Timeframe };
+
+export interface IndicatorToggles {
+    ema20: boolean;
+    ema50: boolean;
+    ema200: boolean;
+    sma20: boolean;
+    rsi14: boolean;
+    atr14: boolean;
+    macd: boolean;
+    bollingerBands: boolean;
+    vwap: boolean;
+}
+
+export const DEFAULT_INDICATORS: IndicatorToggles = {
+    ema20: true,
+    ema50: false,
+    ema200: false,
+    sma20: false,
+    rsi14: false,
+    atr14: false,
+    macd: false,
+    bollingerBands: false,
+    vwap: false,
+};
+
+export interface PriceLineItem {
+    id: string;
+    label: string;
+    price: number;
+    color: string;
+    lineStyle?: "solid" | "dotted" | "dashed";
+    lineWidth?: 1 | 2 | 3 | 4;
+    kind: "custom" | "support" | "resistance" | "liquidity" | "prediction";
+    note?: string;
+}
+
+export interface ChartMetrics {
+    price: number;
+    atr14: number | null;
+    ema20: number | null;
+    ema50: number | null;
+    rsi14: number | null;
+    supports: number[];
+    resistances: number[];
+    liquidityLines: PriceLineItem[];
+    candleCount: number;
+}
+
+export interface PredictionLevelDetail {
+    price: number;
+    pct: number;
+    score: number; // 1..100 technical probability score
+    structuralAligned: boolean;
+}
+
+export interface PredictionSummary {
+    basePrice: number;
+    timeframe: Timeframe;
+    volatility: number;
+    usedAtr: boolean;
+    bias: "Bullish" | "Bearish";
+    confluenceLabel: string;
+    tp1: PredictionLevelDetail;
+    tp2: PredictionLevelDetail;
+    sl1: PredictionLevelDetail;
+    sl2: PredictionLevelDetail;
+}
+
+export interface BollingerOutput {
+    upper: LineData<Time>[];
+    middle: LineData<Time>[];
+    lower: LineData<Time>[];
+}
+
+export interface MacdOutput {
+    macd: LineData<Time>[];
+    signal: LineData<Time>[];
+    histogram: HistogramData<Time>[];
+}
+
+export function formatPrice(price: number): string {
+    if (!Number.isFinite(price)) return "0.00";
+    if (price >= 1000) {
+        return price.toLocaleString(undefined, {
+            minimumFractionDigits: 2,
+            maximumFractionDigits: 2,
+        });
+    }
+    if (price >= 1) {
+        return price.toLocaleString(undefined, {
+            minimumFractionDigits: 2,
+            maximumFractionDigits: 4,
+        });
+    }
+    return price.toLocaleString(undefined, {
+        minimumFractionDigits: 4,
+        maximumFractionDigits: 6,
+    });
+}
+
+export function roundToPricePrecision(
+    value: number,
+    referencePrice: number
+): number {
+    if (referencePrice >= 1000) return Number(value.toFixed(2));
+    if (referencePrice >= 1) return Number(value.toFixed(4));
+    return Number(value.toFixed(6));
+}
+
+export function calculateEMA(
+    candles: OHLCVCandle[],
+    period: number
+): LineData<Time>[] {
+    if (candles.length < period || period <= 0) return [];
+    const k = 2 / (period + 1);
+    const out: LineData<Time>[] = [];
+
+    let sum = 0;
+    for (let i = 0; i < period; i++) {
+        sum += candles[i].close;
+    }
+    let prev = sum / period;
+    out.push({ time: candles[period - 1].time, value: prev });
+
+    for (let i = period; i < candles.length; i++) {
+        prev = candles[i].close * k + prev * (1 - k);
+        out.push({ time: candles[i].time, value: prev });
+    }
+    return out;
+}
+
+export function calculateSMA(
+    candles: OHLCVCandle[],
+    period: number
+): LineData<Time>[] {
+    if (candles.length < period || period <= 0) return [];
+    const out: LineData<Time>[] = [];
+    let rollingSum = 0;
+
+    for (let i = 0; i < candles.length; i++) {
+        rollingSum += candles[i].close;
+        if (i >= period) {
+            rollingSum -= candles[i - period].close;
+        }
+        if (i >= period - 1) {
+            out.push({ time: candles[i].time, value: rollingSum / period });
+        }
+    }
+    return out;
+}
+
+export function calculateBollingerBands(
+    candles: OHLCVCandle[],
+    period = 20,
+    stdDevMultiplier = 2
+): BollingerOutput {
+    if (candles.length < period) {
+        return { upper: [], middle: [], lower: [] };
+    }
+
+    const upper: LineData<Time>[] = [];
+    const middle: LineData<Time>[] = [];
+    const lower: LineData<Time>[] = [];
+
+    for (let i = period - 1; i < candles.length; i++) {
+        let sum = 0;
+        for (let j = i - period + 1; j <= i; j++) {
+            sum += candles[j].close;
+        }
+        const mean = sum / period;
+
+        let sqDiffSum = 0;
+        for (let j = i - period + 1; j <= i; j++) {
+            const diff = candles[j].close - mean;
+            sqDiffSum += diff * diff;
+        }
+        const std = Math.sqrt(sqDiffSum / period);
+
+        const time = candles[i].time;
+        middle.push({ time, value: mean });
+        upper.push({ time, value: mean + stdDevMultiplier * std });
+        lower.push({ time, value: mean - stdDevMultiplier * std });
+    }
+
+    return { upper, middle, lower };
+}
+
+function getVwapSessionKey(timeSec: number, timeframe: Timeframe): string {
+    const d = new Date(timeSec * 1000);
+    const year = d.getUTCFullYear();
+    if (timeframe === "1w" || timeframe === "2w") {
+        return `${year}`;
+    }
+    if (timeframe === "1d") {
+        return `${year}-${d.getUTCMonth()}`;
+    }
+    return `${year}-${d.getUTCMonth()}-${d.getUTCDate()}`;
+}
+
+export function calculateVWAP(
+    candles: OHLCVCandle[],
+    timeframe: Timeframe
+): LineData<Time>[] {
+    if (candles.length === 0) return [];
+    const out: LineData<Time>[] = [];
+
+    let currentSession = "";
+    let cumulativePV = 0;
+    let cumulativeVol = 0;
+
+    for (const c of candles) {
+        const session = getVwapSessionKey(Number(c.time), timeframe);
+        if (session !== currentSession) {
+            currentSession = session;
+            cumulativePV = 0;
+            cumulativeVol = 0;
+        }
+
+        const typicalPrice = (c.high + c.low + c.close) / 3;
+        const vol = c.volume > 0 ? c.volume : 0;
+        cumulativePV += typicalPrice * vol;
+        cumulativeVol += vol;
+
+        const vwap = cumulativeVol > 0 ? cumulativePV / cumulativeVol : typicalPrice;
+        out.push({ time: c.time, value: vwap });
+    }
+
+    return out;
+}
+
+export function calculateRSI(
+    candles: OHLCVCandle[],
+    period = 14
+): LineData<Time>[] {
+    if (candles.length <= period) return [];
+    const out: LineData<Time>[] = [];
+
+    let gainSum = 0;
+    let lossSum = 0;
+    for (let i = 1; i <= period; i++) {
+        const change = candles[i].close - candles[i - 1].close;
+        if (change > 0) gainSum += change;
+        else lossSum += Math.abs(change);
+    }
+
+    let avgGain = gainSum / period;
+    let avgLoss = lossSum / period;
+
+    const toRsi = (g: number, l: number): number => {
+        if (l === 0) return g === 0 ? 50 : 100;
+        const rs = g / l;
+        return 100 - 100 / (1 + rs);
+    };
+
+    out.push({ time: candles[period].time, value: toRsi(avgGain, avgLoss) });
+
+    for (let i = period + 1; i < candles.length; i++) {
+        const change = candles[i].close - candles[i - 1].close;
+        const gain = change > 0 ? change : 0;
+        const loss = change < 0 ? Math.abs(change) : 0;
+
+        avgGain = (avgGain * (period - 1) + gain) / period;
+        avgLoss = (avgLoss * (period - 1) + loss) / period;
+
+        out.push({ time: candles[i].time, value: toRsi(avgGain, avgLoss) });
+    }
+
+    return out;
+}
+
+export function calculateATR(
+    candles: OHLCVCandle[],
+    period = 14
+): LineData<Time>[] {
+    if (candles.length <= period) return [];
+    const out: LineData<Time>[] = [];
+
+    const trueRanges: number[] = [];
+    for (let i = 1; i < candles.length; i++) {
+        const high = candles[i].high;
+        const low = candles[i].low;
+        const prevClose = candles[i - 1].close;
+        const tr = Math.max(
+            high - low,
+            Math.abs(high - prevClose),
+            Math.abs(low - prevClose)
+        );
+        trueRanges.push(tr);
+    }
+
+    let sum = 0;
+    for (let i = 0; i < period; i++) {
+        sum += trueRanges[i];
+    }
+    let prevAtr = sum / period;
+    out.push({ time: candles[period].time, value: prevAtr });
+
+    for (let i = period; i < trueRanges.length; i++) {
+        prevAtr = (prevAtr * (period - 1) + trueRanges[i]) / period;
+        out.push({ time: candles[i + 1].time, value: prevAtr });
+    }
+
+    return out;
+}
+
+function calculateEMAFromValues(
+    points: LineData<Time>[],
+    period: number
+): LineData<Time>[] {
+    if (points.length < period || period <= 0) return [];
+    const k = 2 / (period + 1);
+    const out: LineData<Time>[] = [];
+
+    let sum = 0;
+    for (let i = 0; i < period; i++) {
+        sum += points[i].value;
+    }
+    let prev = sum / period;
+    out.push({ time: points[period - 1].time, value: prev });
+
+    for (let i = period; i < points.length; i++) {
+        prev = points[i].value * k + prev * (1 - k);
+        out.push({ time: points[i].time, value: prev });
+    }
+    return out;
+}
+
+export function calculateMACD(
+    candles: OHLCVCandle[],
+    fastPeriod = 12,
+    slowPeriod = 26,
+    signalPeriod = 9
+): MacdOutput {
+    if (candles.length < slowPeriod + signalPeriod) {
+        return { macd: [], signal: [], histogram: [] };
+    }
+
+    const emaFast = calculateEMA(candles, fastPeriod);
+    const emaSlow = calculateEMA(candles, slowPeriod);
+    const offset = slowPeriod - fastPeriod;
+
+    const macdLine: LineData<Time>[] = [];
+    for (let i = 0; i < emaSlow.length; i++) {
+        const fastPt = emaFast[i + offset];
+        const slowPt = emaSlow[i];
+        if (!fastPt || !slowPt) continue;
+        macdLine.push({
+            time: slowPt.time,
+            value: fastPt.value - slowPt.value,
+        });
+    }
+
+    const signalLine = calculateEMAFromValues(macdLine, signalPeriod);
+    const sigOffset = signalPeriod - 1;
+    const histogram: HistogramData<Time>[] = [];
+
+    for (let i = 0; i < signalLine.length; i++) {
+        const macdPt = macdLine[i + sigOffset];
+        const sigPt = signalLine[i];
+        if (!macdPt || !sigPt) continue;
+        const diff = macdPt.value - sigPt.value;
+        histogram.push({
+            time: sigPt.time,
+            value: diff,
+            color:
+                diff >= 0
+                    ? "rgba(16, 185, 129, 0.7)"
+                    : "rgba(239, 68, 68, 0.7)",
+        });
+    }
+
+    return {
+        macd: macdLine,
+        signal: signalLine,
+        histogram,
+    };
+}
+
+function clusterLevels(levels: number[], tolerancePct = 0.004): number[] {
+    if (levels.length === 0) return [];
+    const sorted = [...levels].sort((a, b) => a - b);
+    const clusters: { sum: number; count: number; anchor: number }[] = [];
+
+    for (const lvl of sorted) {
+        const last = clusters[clusters.length - 1];
+        if (last && Math.abs(lvl - last.anchor) / last.anchor <= tolerancePct) {
+            last.sum += lvl;
+            last.count += 1;
+        } else {
+            clusters.push({ sum: lvl, count: 1, anchor: lvl });
+        }
+    }
+
+    return clusters.map((c) => c.sum / c.count);
+}
+
+export function detectSupportResistance(
+    candles: OHLCVCandle[],
+    currentPrice: number
+): { supports: number[]; resistances: number[] } {
+    if (
+        candles.length < 15 ||
+        !Number.isFinite(currentPrice) ||
+        currentPrice <= 0
+    ) {
+        return { supports: [], resistances: [] };
+    }
+
+    const lookback = candles.slice(-220);
+    const window = 4;
+    const pivotHighs: number[] = [];
+    const pivotLows: number[] = [];
+
+    for (let i = window; i < lookback.length - window; i++) {
+        const hi = lookback[i].high;
+        const lo = lookback[i].low;
+        let isPivotHigh = true;
+        let isPivotLow = true;
+
+        for (let j = i - window; j <= i + window; j++) {
+            if (j === i) continue;
+            if (lookback[j].high > hi) isPivotHigh = false;
+            if (lookback[j].low < lo) isPivotLow = false;
+            if (!isPivotHigh && !isPivotLow) break;
+        }
+
+        if (isPivotHigh) pivotHighs.push(hi);
+        if (isPivotLow) pivotLows.push(lo);
+    }
+
+    const clusteredSupports = clusterLevels(pivotLows)
+        .filter((p) => p < currentPrice * 0.9985)
+        .sort((a, b) => b - a)
+        .slice(0, 3)
+        .map((p) => roundToPricePrecision(p, currentPrice));
+
+    const clusteredResistances = clusterLevels(pivotHighs)
+        .filter((p) => p > currentPrice * 1.0015)
+        .sort((a, b) => a - b)
+        .slice(0, 3)
+        .map((p) => roundToPricePrecision(p, currentPrice));
+
+    return {
+        supports: clusteredSupports,
+        resistances: clusteredResistances,
+    };
+}
+
+/**
+ * Computes Buy-Side Liquidity (BSL swing highs), Sell-Side Liquidity (SSL swing lows),
+ * and High-Volume Liquidity Nodes (volume-at-price profile) directly from real candles.
+ */
+export function detectLiquidityLevels(
+    candles: OHLCVCandle[],
+    currentPrice: number
+): PriceLineItem[] {
+    if (
+        candles.length < 20 ||
+        !Number.isFinite(currentPrice) ||
+        currentPrice <= 0
+    ) {
+        return [];
+    }
+
+    const lookback = candles.slice(-180);
+    const window = 3;
+    const swingHighs: { price: number; volume: number }[] = [];
+    const swingLows: { price: number; volume: number }[] = [];
+
+    let minLow = Infinity;
+    let maxHigh = -Infinity;
+    let totalVolume = 0;
+
+    for (const c of lookback) {
+        if (c.low < minLow) minLow = c.low;
+        if (c.high > maxHigh) maxHigh = c.high;
+        totalVolume += c.volume > 0 ? c.volume : 0;
+    }
+
+    for (let i = window; i < lookback.length - window; i++) {
+        const hi = lookback[i].high;
+        const lo = lookback[i].low;
+        let isHigh = true;
+        let isLow = true;
+
+        for (let j = i - window; j <= i + window; j++) {
+            if (j === i) continue;
+            if (lookback[j].high > hi) isHigh = false;
+            if (lookback[j].low < lo) isLow = false;
+            if (!isHigh && !isLow) break;
+        }
+
+        if (isHigh && hi > currentPrice * 1.001) {
+            swingHighs.push({ price: hi, volume: lookback[i].volume });
+        }
+        if (isLow && lo < currentPrice * 0.999) {
+            swingLows.push({ price: lo, volume: lookback[i].volume });
+        }
+    }
+
+    const lines: PriceLineItem[] = [];
+
+    // Cluster swing highs into Buy-Side Liquidity (BSL) pools
+    const bslPrices = clusterLevels(
+        swingHighs.map((s) => s.price),
+        0.0035
+    )
+        .sort((a, b) => a - b)
+        .slice(0, 2);
+
+    bslPrices.forEach((raw, idx) => {
+        const price = roundToPricePrecision(raw, currentPrice);
+        lines.push({
+            id: `liq-bsl-${idx}`,
+            label: idx === 0 ? "BSL · Liq High" : "BSL2 · Ext High",
+            price,
+            color: "#fbbf24",
+            lineStyle: "dashed",
+            lineWidth: 1,
+            kind: "liquidity",
+        });
+    });
+
+    // Cluster swing lows into Sell-Side Liquidity (SSL) pools
+    const sslPrices = clusterLevels(
+        swingLows.map((s) => s.price),
+        0.0035
+    )
+        .sort((a, b) => b - a)
+        .slice(0, 2);
+
+    sslPrices.forEach((raw, idx) => {
+        const price = roundToPricePrecision(raw, currentPrice);
+        lines.push({
+            id: `liq-ssl-${idx}`,
+            label: idx === 0 ? "SSL · Liq Low" : "SSL2 · Ext Low",
+            price,
+            color: "#38bdf8",
+            lineStyle: "dashed",
+            lineWidth: 1,
+            kind: "liquidity",
+        });
+    });
+
+    // High-Volume Liquidity Node (POC) from volume-at-price distribution
+    if (totalVolume > 0 && maxHigh > minLow) {
+        const binCount = 24;
+        const binSize = (maxHigh - minLow) / binCount;
+        const bins = new Array<number>(binCount).fill(0);
+
+        for (const c of lookback) {
+            const typical = (c.high + c.low + c.close) / 3;
+            const idx = Math.min(
+                binCount - 1,
+                Math.max(0, Math.floor((typical - minLow) / binSize))
+            );
+            bins[idx] += c.volume > 0 ? c.volume : 0;
+        }
+
+        let bestIdx = 0;
+        for (let i = 1; i < bins.length; i++) {
+            if (bins[i] > bins[bestIdx]) bestIdx = i;
+        }
+
+        const hvnRaw = minLow + (bestIdx + 0.5) * binSize;
+        const hvnPrice = roundToPricePrecision(hvnRaw, currentPrice);
+        const tooCloseToExisting = lines.some(
+            (l) => Math.abs(l.price - hvnPrice) / currentPrice < 0.0025
+        );
+        if (!tooCloseToExisting) {
+            lines.push({
+                id: "liq-hvn",
+                label: "HVN · Vol Pool",
+                price: hvnPrice,
+                color: "#a78bfa",
+                lineStyle: "dotted",
+                lineWidth: 2,
+                kind: "liquidity",
+            });
+        }
+    }
+
+    return lines;
+}
+
+const FALLBACK_VOL_PCT_BY_TF: Record<Timeframe, number> = {
+    "1m": 0.0025,
+    "5m": 0.0045,
+    "15m": 0.0075,
+    "30m": 0.01,
+    "1h": 0.013,
+    "2h": 0.018,
+    "3h": 0.021,
+    "4h": 0.024,
+    "1d": 0.042,
+    "1w": 0.08,
+    "2w": 0.115,
+};
+
+function clampScore(value: number): number {
+    return Math.max(1, Math.min(99, Math.round(value)));
+}
+
+/**
+ * Calculates TP1, TP2, SL1, SL2 from real candle ATR(14), swing structure,
+ * and EMA(20)/EMA(50)/RSI(14) trend alignment with 1-100 probability scores.
+ */
+export function calculatePredictionLevels(
+    metrics: ChartMetrics,
+    timeframe: Timeframe
+): { summary: PredictionSummary; lines: PriceLineItem[] } {
+    const currentPrice = metrics.price;
+    const usedAtr = Boolean(
+        metrics.atr14 && Number.isFinite(metrics.atr14) && metrics.atr14 > 0
+    );
+    const rawVol =
+        usedAtr && metrics.atr14
+            ? metrics.atr14
+            : currentPrice * FALLBACK_VOL_PCT_BY_TF[timeframe];
+
+    const unitAtr = Math.min(rawVol, currentPrice * 0.22);
+
+    // Trend confluence from real EMA 20 / EMA 50 / RSI 14
+    let trendScore = 0;
+    const reasons: string[] = [];
+
+    if (metrics.ema20 !== null) {
+        if (currentPrice >= metrics.ema20) {
+            trendScore += 1;
+            reasons.push("Price>EMA20");
+        } else {
+            trendScore -= 1;
+            reasons.push("Price<EMA20");
+        }
+    }
+    if (metrics.ema20 !== null && metrics.ema50 !== null) {
+        if (metrics.ema20 >= metrics.ema50) {
+            trendScore += 1;
+            reasons.push("EMA20>EMA50");
+        } else {
+            trendScore -= 1;
+            reasons.push("EMA20<EMA50");
+        }
+    }
+    if (metrics.rsi14 !== null) {
+        if (metrics.rsi14 >= 53 && metrics.rsi14 <= 72) {
+            trendScore += 0.75;
+            reasons.push(`RSI ${metrics.rsi14.toFixed(0)}`);
+        } else if (metrics.rsi14 <= 47 && metrics.rsi14 >= 28) {
+            trendScore -= 0.75;
+            reasons.push(`RSI ${metrics.rsi14.toFixed(0)}`);
+        } else if (metrics.rsi14 > 72) {
+            trendScore -= 0.5;
+            reasons.push(`RSI OB ${metrics.rsi14.toFixed(0)}`);
+        } else if (metrics.rsi14 < 28) {
+            trendScore += 0.5;
+            reasons.push(`RSI OS ${metrics.rsi14.toFixed(0)}`);
+        }
+    }
+
+    const bias: "Bullish" | "Bearish" = trendScore >= 0 ? "Bullish" : "Bearish";
+    const confluenceStrength = Math.min(1, Math.abs(trendScore) / 2.75);
+    const confluenceLabel =
+        reasons.length > 0 ? reasons.join(" · ") : "ATR Volatility";
+
+    const supportsAsc = [...metrics.supports].sort((a, b) => b - a); // nearest first below price
+    const resistancesAsc = [...metrics.resistances].sort((a, b) => a - b); // nearest first above price
+
+    let tp1Raw: number;
+    let tp2Raw: number;
+    let sl1Raw: number;
+    let sl2Raw: number;
+    let tp1Aligned = false;
+    let tp2Aligned = false;
+    let sl1Aligned = false;
+    let sl2Aligned = false;
+
+    if (bias === "Bullish") {
+        const atrTp1 = currentPrice + unitAtr * 1.2;
+        const atrTp2 = currentPrice + unitAtr * 2.4;
+        const atrSl1 = Math.max(currentPrice * 0.05, currentPrice - unitAtr * 0.95);
+        const atrSl2 = Math.max(currentPrice * 0.02, currentPrice - unitAtr * 1.9);
+
+        const nearRes = resistancesAsc.find(
+            (r) => r > currentPrice + unitAtr * 0.7 && r < currentPrice + unitAtr * 1.85
+        );
+        const extRes = resistancesAsc.find(
+            (r) => r > (nearRes ?? atrTp1) + unitAtr * 0.5 && r < currentPrice + unitAtr * 3.4
+        );
+        const nearSup = supportsAsc.find(
+            (s) => s < currentPrice - unitAtr * 0.5 && s > currentPrice - unitAtr * 1.55
+        );
+        const extSup = supportsAsc.find(
+            (s) => s < (nearSup ?? atrSl1) - unitAtr * 0.4 && s > currentPrice - unitAtr * 2.8
+        );
+
+        tp1Raw = nearRes ? atrTp1 * 0.4 + nearRes * 0.6 : atrTp1;
+        tp2Raw = extRes ? atrTp2 * 0.4 + extRes * 0.6 : Math.max(atrTp2, tp1Raw + unitAtr * 0.85);
+        sl1Raw = nearSup ? atrSl1 * 0.4 + nearSup * 0.6 : atrSl1;
+        sl2Raw = extSup ? atrSl2 * 0.4 + extSup * 0.6 : Math.min(atrSl2, sl1Raw - unitAtr * 0.75);
+
+        tp1Aligned = Boolean(nearRes);
+        tp2Aligned = Boolean(extRes);
+        sl1Aligned = Boolean(nearSup);
+        sl2Aligned = Boolean(extSup);
+    } else {
+        const atrTp1 = Math.max(currentPrice * 0.05, currentPrice - unitAtr * 1.2);
+        const atrTp2 = Math.max(currentPrice * 0.02, currentPrice - unitAtr * 2.4);
+        const atrSl1 = currentPrice + unitAtr * 0.95;
+        const atrSl2 = currentPrice + unitAtr * 1.9;
+
+        const nearSup = supportsAsc.find(
+            (s) => s < currentPrice - unitAtr * 0.7 && s > currentPrice - unitAtr * 1.85
+        );
+        const extSup = supportsAsc.find(
+            (s) => s < (nearSup ?? atrTp1) - unitAtr * 0.5 && s > currentPrice - unitAtr * 3.4
+        );
+        const nearRes = resistancesAsc.find(
+            (r) => r > currentPrice + unitAtr * 0.5 && r < currentPrice + unitAtr * 1.55
+        );
+        const extRes = resistancesAsc.find(
+            (r) => r > (nearRes ?? atrSl1) + unitAtr * 0.4 && r < currentPrice + unitAtr * 2.8
+        );
+
+        tp1Raw = nearSup ? atrTp1 * 0.4 + nearSup * 0.6 : atrTp1;
+        tp2Raw = extSup ? atrTp2 * 0.4 + extSup * 0.6 : Math.min(atrTp2, tp1Raw - unitAtr * 0.85);
+        sl1Raw = nearRes ? atrSl1 * 0.4 + nearRes * 0.6 : atrSl1;
+        sl2Raw = extRes ? atrSl2 * 0.4 + extRes * 0.6 : Math.max(atrSl2, sl1Raw + unitAtr * 0.75);
+
+        tp1Aligned = Boolean(nearSup);
+        tp2Aligned = Boolean(extSup);
+        sl1Aligned = Boolean(nearRes);
+        sl2Aligned = Boolean(extRes);
+    }
+
+    const tp1 = roundToPricePrecision(Math.max(0.000001, tp1Raw), currentPrice);
+    const tp2 = roundToPricePrecision(Math.max(0.000001, tp2Raw), currentPrice);
+    const sl1 = roundToPricePrecision(Math.max(0.000001, sl1Raw), currentPrice);
+    const sl2 = roundToPricePrecision(Math.max(0.000001, sl2Raw), currentPrice);
+
+    const toPct = (target: number) =>
+        Number((((target - currentPrice) / currentPrice) * 100).toFixed(2));
+
+    // Probability score (1-100) from ATR distance decay + trend confluence + swing confirmation
+    const scoreForTarget = (
+        level: number,
+        isTakeProfit: boolean,
+        aligned: boolean
+    ): number => {
+        const dAtr = Math.abs(level - currentPrice) / Math.max(unitAtr, 1e-8);
+        const baseDecay = 92 * Math.exp(-0.28 * dAtr);
+        const trendAdj = isTakeProfit
+            ? confluenceStrength * 9
+            : -confluenceStrength * 5;
+        const structAdj = aligned ? 4 : 0;
+        return clampScore(baseDecay + trendAdj + structAdj);
+    };
+
+    const tp1Score = scoreForTarget(tp1, true, tp1Aligned);
+    const tp2Score = Math.min(tp1Score - 6, scoreForTarget(tp2, true, tp2Aligned));
+    const sl1Score = scoreForTarget(sl1, false, sl1Aligned);
+    const sl2Score = Math.min(sl1Score - 6, scoreForTarget(sl2, false, sl2Aligned));
+
+    const summary: PredictionSummary = {
+        basePrice: currentPrice,
+        timeframe,
+        volatility: roundToPricePrecision(unitAtr, currentPrice),
+        usedAtr,
+        bias,
+        confluenceLabel,
+        tp1: {
+            price: tp1,
+            pct: toPct(tp1),
+            score: clampScore(tp1Score),
+            structuralAligned: tp1Aligned,
+        },
+        tp2: {
+            price: tp2,
+            pct: toPct(tp2),
+            score: clampScore(tp2Score),
+            structuralAligned: tp2Aligned,
+        },
+        sl1: {
+            price: sl1,
+            pct: toPct(sl1),
+            score: clampScore(sl1Score),
+            structuralAligned: sl1Aligned,
+        },
+        sl2: {
+            price: sl2,
+            pct: toPct(sl2),
+            score: clampScore(sl2Score),
+            structuralAligned: sl2Aligned,
+        },
+    };
+
+    const lines: PriceLineItem[] = [
+        {
+            id: "pred-tp2",
+            label: `TP2 · ${summary.tp2.score}/100`,
+            price: tp2,
+            color: "#10b981",
+            lineStyle: "dashed",
+            lineWidth: 2,
+            kind: "prediction",
+        },
+        {
+            id: "pred-tp1",
+            label: `TP1 · ${summary.tp1.score}/100`,
+            price: tp1,
+            color: "#22c55e",
+            lineStyle: "solid",
+            lineWidth: 2,
+            kind: "prediction",
+        },
+        {
+            id: "pred-sl1",
+            label: `SL1 · ${summary.sl1.score}/100`,
+            price: sl1,
+            color: "#f59e0b",
+            lineStyle: "solid",
+            lineWidth: 2,
+            kind: "prediction",
+        },
+        {
+            id: "pred-sl2",
+            label: `SL2 · ${summary.sl2.score}/100`,
+            price: sl2,
+            color: "#ef4444",
+            lineStyle: "dashed",
+            lineWidth: 2,
+            kind: "prediction",
+        },
+    ];
+
+    return { summary, lines };
+}
+
+export function buildChartMetrics(candles: OHLCVCandle[]): ChartMetrics | null {
+    const last = candles[candles.length - 1];
+    if (!last) return null;
+
+    const atrData = calculateATR(candles, 14);
+    const ema20Data = calculateEMA(candles, 20);
+    const ema50Data = calculateEMA(candles, 50);
+    const rsiData = calculateRSI(candles, 14);
+
+    const atr14 = atrData.length > 0 ? atrData[atrData.length - 1].value : null;
+    const ema20 =
+        ema20Data.length > 0 ? ema20Data[ema20Data.length - 1].value : null;
+    const ema50 =
+        ema50Data.length > 0 ? ema50Data[ema50Data.length - 1].value : null;
+    const rsi14 = rsiData.length > 0 ? rsiData[rsiData.length - 1].value : null;
+
+    const { supports, resistances } = detectSupportResistance(
+        candles,
+        last.close
+    );
+    const liquidityLines = detectLiquidityLevels(candles, last.close);
+
+    return {
+        price: last.close,
+        atr14,
+        ema20,
+        ema50,
+        rsi14,
+        supports,
+        resistances,
+        liquidityLines,
+        candleCount: candles.length,
+    };
+}
+
+export interface LinearRegressionResult {
+    slope: number;
+    intercept: number;
+    startLogical: number;
+    stdDev: number;
+    r2: number;
+}
+
+export function computeLinearRegression(
+    candles: OHLCVCandle[],
+    logicalA: number,
+    logicalB: number,
+    fallbackPriceA: number,
+    fallbackPriceB: number
+): LinearRegressionResult {
+    const startIdx = Math.max(0, Math.floor(Math.min(logicalA, logicalB)));
+    const endIdx = Math.min(
+        candles.length - 1,
+        Math.ceil(Math.max(logicalA, logicalB))
+    );
+
+    const slice =
+        endIdx - startIdx >= 2 ? candles.slice(startIdx, endIdx + 1) : [];
+
+    if (slice.length < 3) {
+        const span = Math.max(1, Math.abs(logicalB - logicalA));
+        const slope = (fallbackPriceB - fallbackPriceA) / span;
+        const intercept =
+            logicalA <= logicalB ? fallbackPriceA : fallbackPriceB;
+        return {
+            slope,
+            intercept,
+            startLogical: Math.min(logicalA, logicalB),
+            stdDev: Math.abs(fallbackPriceB - fallbackPriceA) * 0.15,
+            r2: 0,
+        };
+    }
+
+    const n = slice.length;
+    let sumX = 0;
+    let sumY = 0;
+    for (let i = 0; i < n; i++) {
+        sumX += i;
+        sumY += slice[i].close;
+    }
+    const meanX = sumX / n;
+    const meanY = sumY / n;
+
+    let num = 0;
+    let denX = 0;
+    let denY = 0;
+    for (let i = 0; i < n; i++) {
+        const dx = i - meanX;
+        const dy = slice[i].close - meanY;
+        num += dx * dy;
+        denX += dx * dx;
+        denY += dy * dy;
+    }
+
+    const slope = denX > 0 ? num / denX : 0;
+    const intercept = meanY - slope * meanX;
+
+    let sqErr = 0;
+    for (let i = 0; i < n; i++) {
+        const pred = intercept + slope * i;
+        const err = slice[i].close - pred;
+        sqErr += err * err;
+    }
+    const stdDev = Math.sqrt(sqErr / n);
+    const r2 = denX > 0 && denY > 0 ? (num * num) / (denX * denY) : 0;
+
+    return {
+        slope,
+        intercept,
+        startLogical: startIdx,
+        stdDev,
+        r2: Math.max(0, Math.min(1, r2)),
+    };
+}
+
+export interface MomentumAnalysis {
+    side: "BUY" | "SELL";
+    momentumScore: number;
+    pctChange: number;
+    volumeRatio: number;
+    metrics: ChartMetrics;
+    prediction: { summary: PredictionSummary; lines: PriceLineItem[] };
+}
+
+/**
+ * Ranks live buying vs. selling momentum from real recent candle price change,
+ * EMA/RSI trend structure, and volume activity.
+ */
+export function computeMomentumAnalysis(
+    candles: OHLCVCandle[],
+    timeframe: Timeframe
+): MomentumAnalysis | null {
+    if (candles.length < 16) return null;
+    const metrics = buildChartMetrics(candles);
+    if (!metrics) return null;
+
+    const latest = candles[candles.length - 1];
+    const lookbackIdx = Math.max(0, candles.length - 13);
+    const baseClose = candles[lookbackIdx].close;
+    const pctChange =
+        baseClose > 0 ? ((latest.close - baseClose) / baseClose) * 100 : 0;
+
+    // 3-bar impulse
+    const impulseIdx = Math.max(0, candles.length - 4);
+    const impulseBase = candles[impulseIdx].close;
+    const impulsePct =
+        impulseBase > 0 ? ((latest.close - impulseBase) / impulseBase) * 100 : 0;
+
+    // Volume surge ratio (recent 3 bars vs prior 20 bars)
+    const volSlice20 = candles.slice(-23, -3);
+    const volSlice3 = candles.slice(-3);
+    const avgVol20 =
+        volSlice20.length > 0
+            ? volSlice20.reduce((s, c) => s + (c.volume > 0 ? c.volume : 0), 0) /
+              volSlice20.length
+            : 0;
+    const avgVol3 =
+        volSlice3.length > 0
+            ? volSlice3.reduce((s, c) => s + (c.volume > 0 ? c.volume : 0), 0) /
+              volSlice3.length
+            : 0;
+    const rawVolRatio = avgVol20 > 0 ? avgVol3 / avgVol20 : 1;
+    const volumeRatio = Math.max(0.6, Math.min(2.4, rawVolRatio));
+
+    // Trend structure score normalized via ATR
+    const atr = metrics.atr14 && metrics.atr14 > 0 ? metrics.atr14 : latest.close * 0.01;
+    let trendFactor = 0;
+    if (metrics.ema20 !== null) {
+        trendFactor += Math.max(-2, Math.min(2, (latest.close - metrics.ema20) / atr));
+    }
+    if (metrics.ema20 !== null && metrics.ema50 !== null) {
+        trendFactor += metrics.ema20 >= metrics.ema50 ? 1.0 : -1.0;
+    }
+    if (metrics.rsi14 !== null) {
+        trendFactor += (metrics.rsi14 - 50) / 18;
+    }
+
+    const priceVelocity = (pctChange * 0.65 + impulsePct * 1.1) * (0.85 + 0.3 * volumeRatio);
+    const momentumScore = Number((priceVelocity + trendFactor * 1.4).toFixed(3));
+    const prediction = calculatePredictionLevels(metrics, timeframe);
+
+    return {
+        side: momentumScore >= 0 ? "BUY" : "SELL",
+        momentumScore,
+        pctChange: Number(pctChange.toFixed(2)),
+        volumeRatio: Number(volumeRatio.toFixed(2)),
+        metrics,
+        prediction,
+    };
+}
