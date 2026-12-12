@@ -364,6 +364,7 @@ export default function HomePage() {
         useState<IndicatorToggles>(DEFAULT_INDICATORS);
     const [showVolume, setShowVolume] = useState<boolean>(true);
     const [showLiquidity, setShowLiquidity] = useState<boolean>(false);
+    const [showSmc, setShowSmc] = useState<boolean>(false);
     const [showSupportResistance, setShowSupportResistance] =
         useState<boolean>(false);
     const [customLines, setCustomLines] = useState<PriceLineItem[]>([]);
@@ -744,14 +745,20 @@ export default function HomePage() {
         return metrics.liquidityLines;
     }, [showLiquidity, metrics]);
 
+    const smcLines = useMemo<PriceLineItem[]>(() => {
+        if (!showSmc || !metrics) return [];
+        return metrics.smc.smcLines;
+    }, [showSmc, metrics]);
+
     const allPriceLines = useMemo<PriceLineItem[]>(() => {
         return [
             ...supportResistanceLines,
             ...liquidityLines,
+            ...smcLines,
             ...customLines,
             ...(prediction?.lines ?? []),
         ];
-    }, [supportResistanceLines, liquidityLines, customLines, prediction]);
+    }, [supportResistanceLines, liquidityLines, smcLines, customLines, prediction]);
 
     const activeIndicatorCount = useMemo(
         () => Object.values(indicators).filter(Boolean).length,
@@ -1423,6 +1430,20 @@ export default function HomePage() {
                         <span>Liquidity</span>
                     </button>
 
+                    {/* SMC Toggle */}
+                    <button
+                        type="button"
+                        onClick={() => setShowSmc((v) => !v)}
+                        title="Toggle Smart Money Concepts (Order Blocks & Fair Value Gaps)"
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded text-xs font-medium border transition-colors ${showSmc
+                                ? "bg-violet-500/15 border-violet-500/40 text-violet-300"
+                                : "bg-[#0d1322] border-slate-800 text-slate-300 hover:border-slate-700"
+                            }`}
+                    >
+                        <Layers className="w-3.5 h-3.5" />
+                        <span>SMC</span>
+                    </button>
+
                     {/* Prediction Button */}
                     <button
                         type="button"
@@ -1442,14 +1463,25 @@ export default function HomePage() {
             {/* Docked Prediction Summary Strip (shown when Prediction is active) */}
             {prediction && (
                 <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 bg-[#090e1a] border-b border-slate-800 text-[11px]">
+                    {prediction.summary.smcSignal === "NO_TRADE" ? (
+                        <div className="flex flex-wrap items-center gap-3 font-mono">
+                            <span className="px-2 py-0.5 rounded font-semibold uppercase text-[10px] border border-amber-500/40 bg-amber-500/10 text-amber-300">
+                                NO TRADE ({prediction.summary.timeframe})
+                            </span>
+                            <span className="text-slate-300">
+                                {prediction.summary.noTradeReason ??
+                                    "No high-conviction SMC setup present."}
+                            </span>
+                        </div>
+                    ) : (
                     <div className="flex flex-wrap items-center gap-3 font-mono">
                         <span
-                            className={`px-1.5 py-0.5 rounded font-semibold uppercase text-[10px] border ${prediction.summary.bias === "Bullish"
+                            className={`px-1.5 py-0.5 rounded font-semibold uppercase text-[10px] border ${prediction.summary.smcSignal === "LONG"
                                     ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-300"
                                     : "border-rose-500/40 bg-rose-500/10 text-rose-300"
                                 }`}
                         >
-                            {prediction.summary.bias} ({prediction.summary.confluenceLabel})
+                            SMC {prediction.summary.smcSignal} ({prediction.summary.confluenceLabel})
                         </span>
 
                         <span className="text-slate-400">
@@ -1512,6 +1544,7 @@ export default function HomePage() {
                             </span>
                         </span>
                     </div>
+                    )}
 
                     <div className="flex items-center gap-3">
                         <span className="text-slate-400">

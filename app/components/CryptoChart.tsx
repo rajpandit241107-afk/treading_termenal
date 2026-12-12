@@ -28,6 +28,7 @@ import {
     ChartMetrics,
     IndicatorToggles,
     PriceLineItem,
+    buildChartMetrics,
     calculateATR,
     calculateBollingerBands,
     calculateEMA,
@@ -36,8 +37,6 @@ import {
     calculateSMA,
     calculateVWAP,
     computeLinearRegression,
-    detectLiquidityLevels,
-    detectSupportResistance,
     formatPrice,
 } from "../lib/indicators";
 import {
@@ -364,38 +363,10 @@ export default function CryptoChart({
         latestAtrRef.current = latestAtr;
 
         if (onMetricsUpdateRef.current) {
-            const ema20Data = calculateEMA(candles, 20);
-            const ema50Data = calculateEMA(candles, 50);
-            const rsiData = calculateRSI(candles, 14);
-
-            const latestEma20 =
-                ema20Data.length > 0
-                    ? ema20Data[ema20Data.length - 1].value
-                    : null;
-            const latestEma50 =
-                ema50Data.length > 0
-                    ? ema50Data[ema50Data.length - 1].value
-                    : null;
-            const latestRsi =
-                rsiData.length > 0 ? rsiData[rsiData.length - 1].value : null;
-
-            const { supports, resistances } = detectSupportResistance(
-                candles,
-                last.close
-            );
-            const liquidityLines = detectLiquidityLevels(candles, last.close);
-
-            onMetricsUpdateRef.current({
-                price: last.close,
-                atr14: latestAtr,
-                ema20: latestEma20,
-                ema50: latestEma50,
-                rsi14: latestRsi,
-                supports,
-                resistances,
-                liquidityLines,
-                candleCount: candles.length,
-            });
+            const nextMetrics = buildChartMetrics(candles);
+            if (nextMetrics) {
+                onMetricsUpdateRef.current(nextMetrics);
+            }
         }
     }, []);
 

@@ -38,6 +38,19 @@ export interface PriceLineItem {
     note?: string;
 }
 
+export type SMCSignalType = "LONG" | "SHORT" | "NO_TRADE";
+
+export interface SMCAnalysis {
+    signal: SMCSignalType;
+    structure: "bullish" | "bearish" | "ranging";
+    sweep: "bullish_sweep" | "bearish_sweep" | "none";
+    confluence: string[];
+    noTradeReason: string | null;
+    smcLines: PriceLineItem[];
+    preferredSl: number | null;
+    preferredTp: number | null;
+}
+
 export interface ChartMetrics {
     price: number;
     atr14: number | null;
@@ -47,6 +60,7 @@ export interface ChartMetrics {
     supports: number[];
     resistances: number[];
     liquidityLines: PriceLineItem[];
+    smc: SMCAnalysis;
     candleCount: number;
 }
 
@@ -63,6 +77,8 @@ export interface PredictionSummary {
     volatility: number;
     usedAtr: boolean;
     bias: "Bullish" | "Bearish";
+    smcSignal: SMCSignalType;
+    noTradeReason: string | null;
     confluenceLabel: string;
     tp1: PredictionLevelDetail;
     tp2: PredictionLevelDetail;
@@ -765,13 +781,20 @@ export function calculatePredictionLevels(
     const sl1Score = scoreForTarget(sl1, false, sl1Aligned);
     const sl2Score = Math.min(sl1Score - 6, scoreForTarget(sl2, false, sl2Aligned));
 
+    const smc = metrics.smc;
+
     const summary: PredictionSummary = {
         basePrice: currentPrice,
         timeframe,
         volatility: roundToPricePrecision(unitAtr, currentPrice),
         usedAtr,
         bias,
-        confluenceLabel,
+        smcSignal: smc.signal,
+        noTradeReason: smc.noTradeReason,
+        confluenceLabel:
+            smc.confluence.length > 0
+                ? smc.confluence.join(" · ")
+                : confluenceLabel,
         tp1: {
             price: tp1,
             pct: toPct(tp1),
@@ -797,6 +820,10 @@ export function calculatePredictionLevels(
             structuralAligned: sl2Aligned,
         },
     };
+
+    if (smc.signal === "NO_TRADE") {
+        return { summary, lines: [] };
+    }
 
     const lines: PriceLineItem[] = [
         {
@@ -840,6 +867,216 @@ export function calculatePredictionLevels(
     return { summary, lines };
 }
 
+export function analyzeSMC(
+    candles: OHLCVCandle[],
+    currentPrice: number,
+    atr14: number | null
+): SMCAnalysis {
+    const empty: SMCAnalysis = {
+        signal: "NO_TRADE",
+        structure: "ranging",
+        sweep: "none",
+        confluence: [],
+        noTradeReason: "Insufficient candle history for SMC structure",
+        smcLines: [],
+        preferredSl: null,
+        preferredTp: null,
+    };
+
+    if (candles.length < 30 || !Number.isFinite(currentPrice) || currentPrice <= 0) {
+        return empty;
+    }
+
+    const atr = atr14 && atr14 > 0 ? atr14 : currentPrice * 0.008;
+    const lookback = candles.slice(-120);
+
+    // 1. Detect Order Blocks (OB) from displacement moves
+    let bullOb: { low: number; high: number } | null = null;
+    let bearOb: { low: number; high: number } | null = null;
+
+    for (let i = lookback.length - 3; i >= 2; i--) {
+        const c = lookback[i];
+        const next1 = lookback[i + 1];
+        const next2 = lookback[i + 2];
+
+        if (
+            !bullOb &&
+            c.close < c.open &&
+            next1.close > c.high &&
+            next2.close - c.close > atr * 0.85
+        ) {
+            bullOb = { low: c.low, high: c.high };
+        }
+        if (
+            !bearOb &&
+            c.close > c.open &&
+            next1.close < c.low &&
+            c.close - next2.close > atr * 0.85
+        ) {
+            bearOb = { low: c.low, high: c.high };
+        }
+        if (bullOb && bearOb) break;
+    }
+
+    // 2. Detect Fair Value Gaps (FVG)
+    let bullFvg: { bottom: number; top: number } | null = null;
+    let bearFvg: { bottom: number; top: number } | null = null;
+
+    for (let i = lookback.length - 1; i >= 2; i--) {
+        const c0 = lookback[i - 2];
+        const c2 = lookback[i];
+
+        if (!bullFvg && c2.low > c0.high && currentPrice >= c0.high) {
+            bullFvg = { bottom: c0.high, top: c2.low };
+        }
+        if (!bearFvg && c2.high < c0.low && currentPrice <= c0.low) {
+            bearFvg = { bottom: c2.high, top: c0.low };
+        }
+        if (bullFvg && bearFvg) break;
+    }
+
+    // 3. Detect recent Liquidity Sweep (wick beyond prior swing, close back inside)
+    const recent5 = lookback.slice(-5);
+    const prior = lookback.slice(0, -5);
+    let priorHigh = -Infinity;
+    let priorLow = Infinity;
+    for (const c of prior.slice(-40)) {
+        if (c.high > priorHigh) priorHigh = c.high;
+        if (c.low < priorLow) priorLow = c.low;
+    }
+
+    let sweep: SMCAnalysis["sweep"] = "none";
+    for (const c of recent5) {
+        if (c.low < priorLow && c.close > priorLow) {
+            sweep = "bullish_sweep";
+        } else if (c.high > priorHigh && c.close < priorHigh) {
+            sweep = "bearish_sweep";
+        }
+    }
+
+    // 4. Market Structure (BOS / HH-HL vs LH-LL)
+    const { supports, resistances } = detectSupportResistance(candles, currentPrice);
+    let structure: SMCAnalysis["structure"] = "ranging";
+    const midWindow = lookback.slice(-30);
+    const firstHalfAvg =
+        midWindow.slice(0, 15).reduce((s, c) => s + c.close, 0) / 15;
+    const secondHalfAvg =
+        midWindow.slice(15).reduce((s, c) => s + c.close, 0) /
+        Math.max(1, midWindow.length - 15);
+    if (secondHalfAvg > firstHalfAvg + atr * 0.4) {
+        structure = "bullish";
+    } else if (secondHalfAvg < firstHalfAvg - atr * 0.4) {
+        structure = "bearish";
+    }
+
+    // 5. Build SMC chart lines (OB & FVG)
+    const smcLines: PriceLineItem[] = [];
+    if (bullOb) {
+        smcLines.push({
+            id: "smc-bull-ob",
+            label: "Bullish OB",
+            price: roundToPricePrecision((bullOb.low + bullOb.high) / 2, currentPrice),
+            color: "#22c55e",
+            lineStyle: "dashed",
+            lineWidth: 1,
+            kind: "support",
+        });
+    }
+    if (bearOb) {
+        smcLines.push({
+            id: "smc-bear-ob",
+            label: "Bearish OB",
+            price: roundToPricePrecision((bearOb.low + bearOb.high) / 2, currentPrice),
+            color: "#ef4444",
+            lineStyle: "dashed",
+            lineWidth: 1,
+            kind: "resistance",
+        });
+    }
+    if (bullFvg) {
+        smcLines.push({
+            id: "smc-bull-fvg",
+            label: "Bullish FVG",
+            price: roundToPricePrecision((bullFvg.bottom + bullFvg.top) / 2, currentPrice),
+            color: "#14b8a6",
+            lineStyle: "dotted",
+            lineWidth: 1,
+            kind: "support",
+        });
+    }
+    if (bearFvg) {
+        smcLines.push({
+            id: "smc-bear-fvg",
+            label: "Bearish FVG",
+            price: roundToPricePrecision((bearFvg.bottom + bearFvg.top) / 2, currentPrice),
+            color: "#f97316",
+            lineStyle: "dotted",
+            lineWidth: 1,
+            kind: "resistance",
+        });
+    }
+
+    // 6. High-conviction signal gate (no forced trades!)
+    const nearBullOb =
+        bullOb !== null && Math.abs(currentPrice - bullOb.high) <= atr * 1.8;
+    const nearBearOb =
+        bearOb !== null && Math.abs(currentPrice - bearOb.low) <= atr * 1.8;
+    const nearBullFvg =
+        bullFvg !== null && Math.abs(currentPrice - bullFvg.top) <= atr * 1.5;
+    const nearBearFvg =
+        bearFvg !== null && Math.abs(currentPrice - bearFvg.bottom) <= atr * 1.5;
+
+    const bullConfluence: string[] = [];
+    if (structure === "bullish") bullConfluence.push("Bullish Structure");
+    if (sweep === "bullish_sweep") bullConfluence.push("SSL Sweep");
+    if (nearBullOb) bullConfluence.push("Bullish OB");
+    if (nearBullFvg) bullConfluence.push("Bullish FVG");
+
+    const bearConfluence: string[] = [];
+    if (structure === "bearish") bearConfluence.push("Bearish Structure");
+    if (sweep === "bearish_sweep") bearConfluence.push("BSL Sweep");
+    if (nearBearOb) bearConfluence.push("Bearish OB");
+    if (nearBearFvg) bearConfluence.push("Bearish FVG");
+
+    if (bullConfluence.length >= 2 && bullConfluence.length > bearConfluence.length) {
+        return {
+            signal: "LONG",
+            structure,
+            sweep,
+            confluence: bullConfluence,
+            noTradeReason: null,
+            smcLines,
+            preferredSl: bullOb?.low ?? supports[0] ?? null,
+            preferredTp: resistances[0] ?? bearOb?.low ?? null,
+        };
+    }
+
+    if (bearConfluence.length >= 2 && bearConfluence.length > bullConfluence.length) {
+        return {
+            signal: "SHORT",
+            structure,
+            sweep,
+            confluence: bearConfluence,
+            noTradeReason: null,
+            smcLines,
+            preferredSl: bearOb?.high ?? resistances[0] ?? null,
+            preferredTp: supports[0] ?? bullOb?.high ?? null,
+        };
+    }
+
+    return {
+        signal: "NO_TRADE",
+        structure,
+        sweep,
+        confluence: [...bullConfluence, ...bearConfluence],
+        noTradeReason:
+            "No aligned SMC setup (need >=2 of Structure, OB, FVG, or Liquidity Sweep)",
+        smcLines,
+        preferredSl: null,
+        preferredTp: null,
+    };
+}
+
 export function buildChartMetrics(candles: OHLCVCandle[]): ChartMetrics | null {
     const last = candles[candles.length - 1];
     if (!last) return null;
@@ -861,6 +1098,7 @@ export function buildChartMetrics(candles: OHLCVCandle[]): ChartMetrics | null {
         last.close
     );
     const liquidityLines = detectLiquidityLevels(candles, last.close);
+    const smc = analyzeSMC(candles, last.close, atr14);
 
     return {
         price: last.close,
@@ -871,6 +1109,7 @@ export function buildChartMetrics(candles: OHLCVCandle[]): ChartMetrics | null {
         supports,
         resistances,
         liquidityLines,
+        smc,
         candleCount: candles.length,
     };
 }
