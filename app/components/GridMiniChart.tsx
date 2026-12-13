@@ -231,11 +231,7 @@ export default function GridMiniChart({
                         {item.instrument.displaySymbol}
                     </span>
                     <span className="text-[10px] font-mono text-slate-500 hidden sm:inline truncate">
-                        {item.instrument.category === "Indian Market"
-                            ? "NSE"
-                            : item.instrument.category === "US Market"
-                              ? "US"
-                              : "CRYPTO"}
+                        CRYPTO
                     </span>
                 </div>
 

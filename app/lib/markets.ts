@@ -27,13 +27,10 @@ export const TIMEFRAMES: readonly Timeframe[] = [
     "2w",
 ];
 
-export type MarketCategory = "Crypto" | "US Market" | "Indian Market";
-export type MarketProvider = "binance" | "yahoo";
+export type MarketCategory = "Crypto";
+export type MarketProvider = "binance";
 export type MarketFeedStatus =
     | "LIVE"
-    | "PRE-MARKET"
-    | "AFTER-HOURS"
-    | "MARKET CLOSED"
     | "CONNECTING"
     | "ERROR";
 
@@ -43,8 +40,185 @@ export interface InstrumentDef {
     name: string;
     category: MarketCategory;
     provider: MarketProvider;
-    currency: "USD" | "INR";
+    currency: "USD";
     marketStatus?: MarketFeedStatus;
+    baseAsset?: string;
+    quoteAsset?: string;
+}
+
+/** Quote assets shown in the catalog, most-liquid first. */
+export const CATALOG_QUOTE_ASSETS: readonly string[] = [
+    "USDT",
+    "USDC",
+    "FDUSD",
+    "TUSD",
+    "DAI",
+    "EUR",
+    "GBP",
+    "TRY",
+    "BRL",
+    "ARS",
+    "MXN",
+    "JPY",
+    "AUD",
+    "INR",
+    "NGN",
+    "UAH",
+    "PLN",
+];
+
+/** Longer quotes first so suffix parsing stays unambiguous. */
+const QUOTE_PARSE_ORDER: readonly string[] = [
+    ...[...CATALOG_QUOTE_ASSETS].sort((a, b) => b.length - a.length),
+    "BTC",
+    "ETH",
+    "BNB",
+    "XRP",
+    "SOL",
+];
+
+const KNOWN_NAMES: Readonly<Record<string, string>> = {
+    BTC: "Bitcoin",
+    ETH: "Ethereum",
+    SOL: "Solana",
+    BNB: "BNB Chain",
+    XRP: "XRP",
+    ADA: "Cardano",
+    DOGE: "Dogecoin",
+    UNI: "Uniswap",
+    LINK: "Chainlink",
+    MATIC: "Polygon",
+    POL: "Polygon",
+    LTC: "Litecoin",
+    AVAX: "Avalanche",
+    DOT: "Polkadot",
+    TRX: "Tron",
+    SHIB: "Shiba Inu",
+    NEAR: "Near Protocol",
+    APT: "Aptos",
+    ARB: "Arbitrum",
+    OP: "Optimism",
+    INJ: "Injective",
+    SUI: "Sui",
+    PEPE: "Pepe",
+    WIF: "dogwifhat",
+    TON: "Toncoin",
+    ETC: "Ethereum Classic",
+    XLM: "Stellar",
+    FIL: "Filecoin",
+    HBAR: "Hedera",
+    VET: "VeChain",
+    ATOM: "Cosmos",
+    ALGO: "Algorand",
+    SAND: "The Sandbox",
+    MANA: "Decentraland",
+    AXS: "Axie Infinity",
+    GALA: "Gala",
+    LDO: "Lido DAO",
+    AAVE: "Aave",
+    MKR: "Maker",
+    SNX: "Synthetix",
+    CRV: "Curve DAO",
+    COMP: "Compound",
+    DYDX: "dYdX",
+    FTM: "Fantom",
+    EOS: "EOS",
+    THETA: "Theta Network",
+    XTZ: "Tezos",
+    FLOW: "Flow",
+    ICP: "Internet Computer",
+    KAS: "Kaspa",
+    TAO: "Bittensor",
+    RENDER: "Render",
+    FET: "Artificial Superintelligence Alliance",
+    STX: "Stacks",
+    BONK: "Bonk",
+    FLOKI: "Floki Inu",
+    BCH: "Bitcoin Cash",
+    DASH: "Dash",
+    ZEC: "Zcash",
+    XMR: "Monero",
+    NEO: "Neo",
+    IOTA: "IOTA",
+    EGLD: "MultiversX",
+    KAVA: "Kava",
+    MINA: "Mina Protocol",
+    ROSE: "Oasis Network",
+    ZIL: "Zilliqa",
+    ONE: "Harmony",
+    CHZ: "Chiliz",
+    ENJ: "Enjin Coin",
+    BAT: "Basic Attention Token",
+    ZRX: "0x Protocol",
+    OMG: "OMG Network",
+    SUSHI: "SushiSwap",
+    YFI: "yearn.finance",
+    "1INCH": "1inch",
+    ENS: "Ethereum Name Service",
+    IMX: "Immutable",
+    GRT: "The Graph",
+    CELO: "Celo",
+    AR: "Arweave",
+    LUNC: "Terra Classic",
+    USTC: "TerraClassicUSD",
+};
+
+export function parseBinanceSymbol(symbol: string): {
+    baseAsset: string;
+    quoteAsset: string;
+} | null {
+    const upper = symbol.toUpperCase();
+    for (const quote of QUOTE_PARSE_ORDER) {
+        if (upper.length > quote.length && upper.endsWith(quote)) {
+            return { baseAsset: upper.slice(0, -quote.length), quoteAsset: quote };
+        }
+    }
+    return null;
+}
+
+export function isLeveragedToken(baseAsset: string): boolean {
+    return /(UP|DOWN|BULL|BEAR)$/.test(baseAsset);
+}
+
+export function instrumentFromSymbol(
+    symbol: string,
+    baseAsset?: string,
+    quoteAsset?: string
+): InstrumentDef | null {
+    const upper = symbol.toUpperCase();
+    const parsed =
+        baseAsset && quoteAsset
+            ? { baseAsset: baseAsset.toUpperCase(), quoteAsset: quoteAsset.toUpperCase() }
+            : parseBinanceSymbol(upper);
+    if (!parsed || !/^[A-Z0-9]{2,20}$/.test(upper)) return null;
+    return {
+        symbol: upper,
+        displaySymbol: `${parsed.baseAsset}/${parsed.quoteAsset}`,
+        name: KNOWN_NAMES[parsed.baseAsset] ?? parsed.baseAsset,
+        category: "Crypto",
+        provider: "binance",
+        currency: "USD",
+        marketStatus: "LIVE",
+        baseAsset: parsed.baseAsset,
+        quoteAsset: parsed.quoteAsset,
+    };
+}
+
+/** Majors (hardcoded fallback order) first, then by quote liquidity, then A–Z. */
+export function sortCatalog(instruments: InstrumentDef[]): InstrumentDef[] {
+    const majorRank = new Map(CANDIDATE_INSTRUMENTS.map((i, idx) => [i.symbol, idx]));
+    const quoteRank = new Map(CATALOG_QUOTE_ASSETS.map((q, idx) => [q, idx]));
+    return [...instruments].sort((a, b) => {
+        const ma = majorRank.get(a.symbol);
+        const mb = majorRank.get(b.symbol);
+        if (ma !== undefined || mb !== undefined) {
+            return (ma ?? Number.MAX_SAFE_INTEGER) - (mb ?? Number.MAX_SAFE_INTEGER);
+        }
+        const qa = quoteRank.get(a.quoteAsset ?? "") ?? Number.MAX_SAFE_INTEGER;
+        const qb = quoteRank.get(b.quoteAsset ?? "") ?? Number.MAX_SAFE_INTEGER;
+        if (qa !== qb) return qa - qb;
+        return a.symbol.localeCompare(b.symbol);
+    });
 }
 
 export interface OHLCVCandle {
@@ -58,8 +232,6 @@ export interface OHLCVCandle {
 
 export const MARKET_CATEGORIES: readonly MarketCategory[] = [
     "Crypto",
-    "US Market",
-    "Indian Market",
 ];
 
 export const CANDIDATE_INSTRUMENTS: readonly InstrumentDef[] = [
@@ -128,141 +300,20 @@ export const CANDIDATE_INSTRUMENTS: readonly InstrumentDef[] = [
         provider: "binance",
         currency: "USD",
     },
-
-    // US Market (Yahoo Finance)
-    {
-        symbol: "SPY",
-        displaySymbol: "SPY",
-        name: "SPDR S&P 500 ETF",
-        category: "US Market",
-        provider: "yahoo",
-        currency: "USD",
-    },
-    {
-        symbol: "QQQ",
-        displaySymbol: "QQQ",
-        name: "Invesco QQQ Trust",
-        category: "US Market",
-        provider: "yahoo",
-        currency: "USD",
-    },
-    {
-        symbol: "AAPL",
-        displaySymbol: "AAPL",
-        name: "Apple Inc.",
-        category: "US Market",
-        provider: "yahoo",
-        currency: "USD",
-    },
-    {
-        symbol: "NVDA",
-        displaySymbol: "NVDA",
-        name: "NVIDIA Corp.",
-        category: "US Market",
-        provider: "yahoo",
-        currency: "USD",
-    },
-    {
-        symbol: "MSFT",
-        displaySymbol: "MSFT",
-        name: "Microsoft Corp.",
-        category: "US Market",
-        provider: "yahoo",
-        currency: "USD",
-    },
-    {
-        symbol: "TSLA",
-        displaySymbol: "TSLA",
-        name: "Tesla Inc.",
-        category: "US Market",
-        provider: "yahoo",
-        currency: "USD",
-    },
-    {
-        symbol: "AMZN",
-        displaySymbol: "AMZN",
-        name: "Amazon.com Inc.",
-        category: "US Market",
-        provider: "yahoo",
-        currency: "USD",
-    },
-
-    // Indian Market (NSE via Yahoo Finance)
-    {
-        symbol: "^NSEI",
-        displaySymbol: "NIFTY 50",
-        name: "Nifty 50 Index (^NSEI)",
-        category: "Indian Market",
-        provider: "yahoo",
-        currency: "INR",
-    },
-    {
-        symbol: "^NSEBANK",
-        displaySymbol: "BANKNIFTY",
-        name: "Nifty Bank Index (^NSEBANK)",
-        category: "Indian Market",
-        provider: "yahoo",
-        currency: "INR",
-    },
-    {
-        symbol: "RELIANCE.NS",
-        displaySymbol: "RELIANCE.NS",
-        name: "Reliance Industries",
-        category: "Indian Market",
-        provider: "yahoo",
-        currency: "INR",
-    },
-    {
-        symbol: "TCS.NS",
-        displaySymbol: "TCS.NS",
-        name: "Tata Consultancy Services",
-        category: "Indian Market",
-        provider: "yahoo",
-        currency: "INR",
-    },
-    {
-        symbol: "HDFCBANK.NS",
-        displaySymbol: "HDFCBANK.NS",
-        name: "HDFC Bank Ltd.",
-        category: "Indian Market",
-        provider: "yahoo",
-        currency: "INR",
-    },
-    {
-        symbol: "INFY.NS",
-        displaySymbol: "INFY.NS",
-        name: "Infosys Ltd.",
-        category: "Indian Market",
-        provider: "yahoo",
-        currency: "INR",
-    },
-    {
-        symbol: "ICICIBANK.NS",
-        displaySymbol: "ICICIBANK.NS",
-        name: "ICICI Bank Ltd.",
-        category: "Indian Market",
-        provider: "yahoo",
-        currency: "INR",
-    },
-    {
-        symbol: "SBIN.NS",
-        displaySymbol: "SBIN.NS",
-        name: "State Bank of India",
-        category: "Indian Market",
-        provider: "yahoo",
-        currency: "INR",
-    },
 ];
 
 export function findInstrument(symbol: string): InstrumentDef {
+    const upper = symbol.toUpperCase();
     return (
-        CANDIDATE_INSTRUMENTS.find((i) => i.symbol === symbol) ??
+        CANDIDATE_INSTRUMENTS.find((i) => i.symbol === upper) ??
+        instrumentFromSymbol(upper) ??
         CANDIDATE_INSTRUMENTS[0]
     );
 }
 
-export function getCurrencySymbol(currency: "USD" | "INR"): string {
-    return currency === "INR" ? "₹" : "$";
+export function getCurrencySymbol(currency: "USD"): string {
+    void currency;
+    return "$";
 }
 
 export function getBinanceStreamInterval(tf: Timeframe): string {
@@ -336,41 +387,4 @@ export function aggregateBinanceCandles(
         return aggregateTwoWeekCandles(candles);
     }
     return candles;
-}
-
-/**
- * Aggregates 1h stock/index candles into 2h, 3h, or 4h bars grouped within each
- * UTC trading day so overnight and weekend gaps are never merged into a bar.
- */
-export function aggregateSessionHourlyCandles(
-    hourlyCandles: OHLCVCandle[],
-    groupSize: 2 | 3 | 4
-): OHLCVCandle[] {
-    if (hourlyCandles.length === 0) return [];
-    const out: OHLCVCandle[] = [];
-
-    let currentDay = "";
-    let countInGroup = 0;
-    let currentBar: OHLCVCandle | null = null;
-
-    for (const c of hourlyCandles) {
-        const d = new Date(Number(c.time) * 1000);
-        const dayKey = `${d.getUTCFullYear()}-${d.getUTCMonth()}-${d.getUTCDate()}`;
-
-        if (!currentBar || dayKey !== currentDay || countInGroup >= groupSize) {
-            if (currentBar) out.push(currentBar);
-            currentDay = dayKey;
-            countInGroup = 1;
-            currentBar = { ...c };
-        } else {
-            currentBar.high = Math.max(currentBar.high, c.high);
-            currentBar.low = Math.min(currentBar.low, c.low);
-            currentBar.close = c.close;
-            currentBar.volume += c.volume;
-            countInGroup += 1;
-        }
-    }
-
-    if (currentBar) out.push(currentBar);
-    return out;
 }

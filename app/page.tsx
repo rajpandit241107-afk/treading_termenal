@@ -50,7 +50,6 @@ import {
 import {
     CANDIDATE_INSTRUMENTS,
     InstrumentDef,
-    MARKET_CATEGORIES,
     MarketFeedStatus,
     TIMEFRAMES,
     Timeframe,
@@ -334,11 +333,6 @@ function statusBadgeClasses(status: MarketFeedStatus): string {
     switch (status) {
         case "LIVE":
             return "border-emerald-500/30 bg-emerald-500/10 text-emerald-400";
-        case "PRE-MARKET":
-        case "AFTER-HOURS":
-            return "border-sky-500/30 bg-sky-500/10 text-sky-300";
-        case "MARKET CLOSED":
-            return "border-slate-600/50 bg-slate-800/80 text-slate-300";
         case "ERROR":
             return "border-rose-500/30 bg-rose-500/10 text-rose-400";
         default:
@@ -346,11 +340,20 @@ function statusBadgeClasses(status: MarketFeedStatus): string {
     }
 }
 
+const SYMBOL_LIST_PAGE_SIZE = 60;
+
 export default function HomePage() {
     const [instruments, setInstruments] = useState<InstrumentDef[]>([
         ...CANDIDATE_INSTRUMENTS,
     ]);
-    const [catalogVerified, setCatalogVerified] = useState(false);
+    const [catalogLoading, setCatalogLoading] = useState(true);
+    const [catalogStale, setCatalogStale] = useState(false);
+    const [catalogRetrySeq, setCatalogRetrySeq] = useState(0);
+    const [quoteFilter, setQuoteFilter] = useState<string>("ALL");
+    const [visibleSymbols, setVisibleSymbols] = useState<{ key: string; count: number }>({
+        key: "",
+        count: SYMBOL_LIST_PAGE_SIZE,
+    });
     const [excludedSymbols, setExcludedSymbols] = useState<string[]>([]);
 
     const [activeSymbol, setActiveSymbol] = useState<string>("BTCUSDT");
@@ -408,44 +411,56 @@ export default function HomePage() {
     });
     const menuContainerRef = useRef<HTMLDivElement | null>(null);
 
-    // Validate real symbols via /api/market?action=catalog so only verified live tickers appear
+    // Load the full live Binance catalog; on error/429 the API returns a stale
+    // cached list (or hardcoded majors) — keep showing that instead of breaking.
     useEffect(() => {
         let cancelled = false;
-        async function validateCatalog() {
+        async function loadCatalog() {
+            setCatalogLoading(true);
             try {
                 const res = await fetch("/api/market?action=catalog", {
                     cache: "no-store",
                 });
-                if (!res.ok) return;
-                const data = (await res.json()) as {
+                const data = (await res.json().catch(() => ({}))) as {
                     instruments?: InstrumentDef[];
+                    stale?: boolean;
                 };
+                if (cancelled) return;
                 if (
-                    cancelled ||
+                    !res.ok ||
                     !Array.isArray(data.instruments) ||
                     data.instruments.length === 0
                 ) {
+                    setCatalogStale(true);
                     return;
                 }
-                const verified = data.instruments;
-                setInstruments(verified);
-                setCatalogVerified(true);
-
+                setInstruments(data.instruments);
+                setCatalogStale(Boolean(data.stale));
                 setActiveSymbol((prev) =>
-                    verified.some((item) => item.symbol === prev)
+                    data.instruments!.some((item) => item.symbol === prev)
                         ? prev
-                        : verified[0].symbol
+                        : data.instruments![0].symbol
                 );
             } catch {
-                // Individual instrument fetches in CryptoChart also enforce strict live-only checks
+                if (!cancelled) setCatalogStale(true);
+            } finally {
+                if (!cancelled) setCatalogLoading(false);
             }
         }
 
-        void validateCatalog();
+        void loadCatalog();
         return () => {
             cancelled = true;
         };
-    }, []);
+    }, [catalogRetrySeq]);
+
+    // Render incrementally so a ~1,000-pair catalog never stalls the dropdown.
+    // The visible count resets whenever the search/filter/menu key changes.
+    const symbolListKey = `${symbolQuery}|${quoteFilter}|${openMenu === "symbol"}`;
+    const visibleSymbolCount =
+        visibleSymbols.key === symbolListKey
+            ? visibleSymbols.count
+            : SYMBOL_LIST_PAGE_SIZE;
 
     // Close open popovers on outside click or Escape
     useEffect(() => {
@@ -485,21 +500,30 @@ export default function HomePage() {
         );
     }, [availableInstruments, activeSymbol]);
 
-    const filteredInstrumentsByCategory = useMemo(() => {
-        const q = symbolQuery.trim().toLowerCase();
-        return MARKET_CATEGORIES.map((category) => {
-            const items = availableInstruments.filter((inst) => {
-                if (inst.category !== category) return false;
-                if (!q) return true;
-                return (
-                    inst.symbol.toLowerCase().includes(q) ||
-                    inst.displaySymbol.toLowerCase().includes(q) ||
-                    inst.name.toLowerCase().includes(q)
-                );
-            });
-            return { category, items };
-        }).filter((group) => group.items.length > 0);
-    }, [availableInstruments, symbolQuery]);
+    const availableQuotes = useMemo(() => {
+        const seen = new Set<string>();
+        for (const inst of availableInstruments) {
+            if (inst.quoteAsset) seen.add(inst.quoteAsset);
+        }
+        return [...seen];
+    }, [availableInstruments]);
+
+    const filteredInstruments = useMemo(() => {
+        const q = symbolQuery.trim().toLowerCase().replace("/", "");
+        return availableInstruments.filter((inst) => {
+            if (quoteFilter !== "ALL" && inst.quoteAsset !== quoteFilter) return false;
+            if (!q) return true;
+            const haystack =
+                `${inst.symbol} ${inst.displaySymbol} ${inst.name}`.toLowerCase();
+            return haystack.includes(q) || haystack.replaceAll("/", "").includes(q);
+        });
+    }, [availableInstruments, symbolQuery, quoteFilter]);
+
+    const visibleInstruments = useMemo(
+        () => filteredInstruments.slice(0, visibleSymbolCount),
+        [filteredInstruments, visibleSymbolCount]
+    );
+    const hasMoreSymbols = visibleSymbolCount < filteredInstruments.length;
 
     const handleInstrumentUnavailable = useCallback((failedSymbol: string) => {
         setExcludedSymbols((prev) =>
@@ -804,11 +828,7 @@ export default function HomePage() {
                         >
                             <span>{activeInstrument.displaySymbol}</span>
                             <span className="text-[10px] font-mono px-1 py-0.2 rounded bg-slate-800 text-slate-400">
-                                {activeInstrument.category === "Indian Market"
-                                    ? "NSE"
-                                    : activeInstrument.category === "US Market"
-                                        ? "US"
-                                        : "SPOT"}
+                                SPOT
                             </span>
                             <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
                         </button>
@@ -823,28 +843,69 @@ export default function HomePage() {
                                         onChange={(e) =>
                                             setSymbolQuery(e.target.value)
                                         }
-                                        placeholder="Search Crypto, US, NSE..."
+                                        placeholder="Search all Binance pairs (e.g. SOL, PEPE/USDT)…"
                                         autoFocus
                                         className="w-full bg-[#070b13] border border-slate-700 rounded pl-8 pr-2.5 py-1.5 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-sky-500"
                                     />
                                 </div>
 
-                                <div className="max-h-80 overflow-y-auto space-y-2 pr-0.5">
-                                    {filteredInstrumentsByCategory.length ===
-                                        0 ? (
-                                        <div className="px-2 py-4 text-center text-xs text-slate-500">
-                                            No live instruments match &ldquo;
-                                            {symbolQuery}&rdquo;
+                                {availableQuotes.length > 1 && (
+                                    <div className="flex flex-wrap gap-1 mb-2">
+                                        {["ALL", ...availableQuotes].map((q) => (
+                                            <button
+                                                key={q}
+                                                type="button"
+                                                onClick={() => setQuoteFilter(q)}
+                                                className={`px-1.5 py-0.5 rounded text-[10px] font-mono border transition-colors ${quoteFilter === q
+                                                    ? "bg-sky-500/15 border-sky-500/50 text-sky-300"
+                                                    : "bg-slate-800/60 border-slate-700 text-slate-400 hover:border-slate-600"
+                                                    }`}
+                                            >
+                                                {q}
+                                            </button>
+                                        ))}
+                                    </div>
+                                )}
+
+                                {catalogLoading && (
+                                    <div className="px-2 py-1.5 mb-1 text-[11px] text-slate-400 font-mono">
+                                        Loading live Binance pairs…
+                                    </div>
+                                )}
+                                {catalogStale && !catalogLoading && (
+                                    <div className="px-2 py-1.5 mb-1 text-[11px] text-amber-300 bg-amber-500/10 border border-amber-500/30 rounded flex items-center justify-between gap-2">
+                                        <span>Live catalog unavailable — showing cached pairs.</span>
+                                        <button
+                                            type="button"
+                                            onClick={() => setCatalogRetrySeq((s) => s + 1)}
+                                            className="shrink-0 underline underline-offset-2 hover:text-amber-100"
+                                        >
+                                            Retry
+                                        </button>
+                                    </div>
+                                )}
+
+                                <div className="max-h-80 overflow-y-auto pr-0.5">
+                                    {filteredInstruments.length === 0 ? (
+                                        <div className="px-2 py-4 text-center text-xs text-slate-500 space-y-2">
+                                            <div>
+                                                No pairs match &ldquo;{symbolQuery}&rdquo;
+                                                {quoteFilter !== "ALL" ? ` with ${quoteFilter} quote` : ""}.
+                                            </div>
+                                            <button
+                                                type="button"
+                                                onClick={() => {
+                                                    setSymbolQuery("");
+                                                    setQuoteFilter("ALL");
+                                                }}
+                                                className="text-sky-400 underline underline-offset-2 hover:text-sky-300"
+                                            >
+                                                Clear search &amp; filters
+                                            </button>
                                         </div>
                                     ) : (
-                                        filteredInstrumentsByCategory.map(
-                                            (group) => (
-                                                <div key={group.category}>
-                                                    <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-slate-500 border-b border-slate-800/80 mb-1">
-                                                        {group.category}
-                                                    </div>
-                                                    <div className="space-y-0.5">
-                                                        {group.items.map(
+                                        <div className="space-y-0.5">
+                                            {visibleInstruments.map(
                                                             (inst) => {
                                                                 const isSelected =
                                                                     inst.symbol ===
@@ -900,18 +961,29 @@ export default function HomePage() {
                                                                 );
                                                             }
                                                         )}
-                                                    </div>
-                                                </div>
-                                            )
-                                        )
+                                        </div>
+                                    )}
+                                    {hasMoreSymbols && (
+                                        <button
+                                            type="button"
+                                            onClick={() =>
+                                                setVisibleSymbols({
+                                                    key: symbolListKey,
+                                                    count: visibleSymbolCount + SYMBOL_LIST_PAGE_SIZE,
+                                                })
+                                            }
+                                            className="w-full mt-1.5 px-2 py-1.5 rounded text-[11px] font-mono text-sky-300 bg-sky-500/10 border border-sky-500/30 hover:bg-sky-500/20 transition-colors"
+                                        >
+                                            Show {SYMBOL_LIST_PAGE_SIZE} more ({filteredInstruments.length - visibleInstruments.length} remaining)
+                                        </button>
                                     )}
                                 </div>
 
                                 <div className="mt-2 pt-1.5 border-t border-slate-800 flex items-center justify-between px-1 text-[10px] text-slate-500 font-mono">
                                     <span>
-                                        {catalogVerified
-                                            ? `${availableInstruments.length} live instruments`
-                                            : "Verifying live endpoints..."}
+                                        {catalogLoading
+                                            ? "Loading live pairs…"
+                                            : `${filteredInstruments.length} of ${availableInstruments.length} live pairs${catalogStale ? " (cached)" : ""}`}
                                     </span>
                                     <span>Real OHLCV only</span>
                                 </div>

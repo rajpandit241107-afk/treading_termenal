@@ -1229,7 +1229,7 @@ export default function CryptoChart({
 
                 const candles = data.candles;
                 const status: MarketFeedStatus =
-                    data.marketStatus ?? "MARKET CLOSED";
+                    data.marketStatus ?? "ERROR";
 
                 candlesRef.current = candles;
                 candleSeriesRef.current?.setData(candles);
