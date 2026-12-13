@@ -8,10 +8,12 @@ import {
     OHLCVCandle,
     TIMEFRAMES,
     Timeframe,
+    SCREENED_SYMBOLS,
     aggregateBinanceCandles,
     getBinanceStreamInterval,
     instrumentFromSymbol,
     isLeveragedToken,
+    sectorOfBase,
     sortCatalog,
 } from "../../lib/markets";
 
@@ -149,50 +151,136 @@ async function fetchBinanceServerCandles(
     return [];
 }
 
-// Scanner stays scoped to the majors: scanning ~1,000 pairs would blow Binance
-// rate limits. The chart itself accepts any catalog symbol dynamically.
+// Screener scans a bounded liquid universe (~45 pairs): scanning the full
+// ~1,200-pair catalog server-side would blow Binance rate limits. The chart
+// itself still accepts any catalog symbol dynamically.
 async function handleMomentumScanner(timeframe: Timeframe) {
     const results = await Promise.all(
-        CANDIDATE_INSTRUMENTS.map(async (inst) => {
+        SCREENED_SYMBOLS.map(async (symbol) => {
+            const inst = instrumentFromSymbol(symbol);
+            if (!inst) return null;
             try {
-                const candles = await fetchBinanceServerCandles(inst.symbol, timeframe, 140, 5000);
-                if (candles.length < 16) return null;
+                const candles = await fetchBinanceServerCandles(symbol, timeframe, 140, 5000);
+                if (candles.length < 30) return null;
                 const analysis = computeMomentumAnalysis(candles, timeframe);
                 if (!analysis) return null;
+
+                const price = analysis.metrics.price;
+                const smc = analysis.metrics.smc;
+
+                // Sampled closes: sparkline + normalized performance series.
+                const sampled = candles
+                    .slice(-60)
+                    .filter((_, i, arr) => i % 2 === 0 || i === arr.length - 1)
+                    .map((c) => c.close);
+                const first = sampled[0];
+                const pctChange = first > 0 ? ((price - first) / first) * 100 : 0;
+                const round2 = (v: number) => Number(v.toFixed(2));
+
+                // Nearest unmitigated Order Block distance.
+                let obText = "OB —";
+                let obBest: { dist: number; text: string } | null = null;
+                for (const z of smc.orderBlocks) {
+                    if (z.mitigated) continue;
+                    let dist: number;
+                    let text: string;
+                    if (price > z.top) {
+                        dist = ((price - z.top) / price) * 100;
+                        text = `OB ${dist.toFixed(1)}% below`;
+                    } else if (price < z.bottom) {
+                        dist = ((z.bottom - price) / price) * 100;
+                        text = `OB ${dist.toFixed(1)}% above`;
+                    } else {
+                        dist = 0;
+                        text = "In OB zone";
+                    }
+                    if (!obBest || dist < obBest.dist) obBest = { dist, text };
+                }
+                if (obBest) obText = obBest.text;
+
+                // Nearest Fair Value Gap line distance.
+                let fvgText = "FVG —";
+                let fvgBest: { dist: number; text: string } | null = null;
+                for (const line of smc.smcLines) {
+                    if (!line.label.includes("FVG")) continue;
+                    const dist = (Math.abs(line.price - price) / price) * 100;
+                    const text =
+                        line.price < price
+                            ? `FVG ${dist.toFixed(1)}% below`
+                            : `FVG ${dist.toFixed(1)}% above`;
+                    if (!fvgBest || dist < fvgBest.dist) fvgBest = { dist, text };
+                }
+                if (fvgBest) fvgText = fvgBest.text;
+
+                const arrow = pctChange >= 0 ? "↑" : "↓";
+                const smcBadge =
+                    smc.breakType !== "none"
+                        ? `${smc.breakType} ${arrow}`
+                        : smc.structure !== "ranging"
+                          ? `${smc.structure === "bullish" ? "BOS" : "CHoCH"} ${arrow}`
+                          : "Ranging";
+
                 return {
-                    instrument: { ...inst, marketStatus: "LIVE" as const },
-                    marketStatus: "LIVE" as const,
-                    side: analysis.side,
-                    momentumScore: analysis.momentumScore,
-                    pctChange: analysis.pctChange,
-                    volumeRatio: analysis.volumeRatio,
-                    latestPrice: analysis.metrics.price,
-                    candles: candles.slice(-140),
-                    prediction: analysis.prediction,
+                    coin: {
+                        symbol: inst.symbol,
+                        displaySymbol: inst.displaySymbol,
+                        name: inst.name,
+                        sector: sectorOfBase(inst.baseAsset ?? ""),
+                        latestPrice: price,
+                        pctChange: round2(pctChange),
+                        momentumScore: analysis.momentumScore,
+                        spark: sampled.map(round2),
+                        smc: {
+                            structure: smc.structure,
+                            breakType: smc.breakType,
+                            badge: smcBadge,
+                            obText,
+                            fvgText,
+                            liqSwept: smc.sweep !== "none",
+                        },
+                    },
+                    series: {
+                        symbol: inst.symbol,
+                        displaySymbol: inst.displaySymbol,
+                        pct: round2(pctChange),
+                        points: sampled.map((v) => round2((v / first) * 100)),
+                    },
                 };
             } catch {
                 return null;
             }
         })
     );
+
     const valid = results.filter((r) => r !== null);
-    const buying = valid
-        .filter((i) => i.momentumScore > 0)
-        .sort((a, b) => b.momentumScore - a.momentumScore)
-        .slice(0, 3);
-    const buyingSymbols = new Set(buying.map((b) => b.instrument.symbol));
-    const selling = valid
-        .filter((i) => !buyingSymbols.has(i.instrument.symbol) && i.momentumScore < 0)
-        .sort((a, b) => a.momentumScore - b.momentumScore)
-        .slice(0, 3);
+    const bullish = valid.filter((r) => r.coin.pctChange >= 0).length;
+
+    const sectorMap = new Map<string, { sector: string; sum: number; count: number; bullish: number }>();
+    for (const r of valid) {
+        const s = r.coin.sector;
+        const agg = sectorMap.get(s) ?? { sector: s, sum: 0, count: 0, bullish: 0 };
+        agg.sum += r.coin.pctChange;
+        agg.count += 1;
+        if (r.coin.pctChange >= 0) agg.bullish += 1;
+        sectorMap.set(s, agg);
+    }
+    const sectors = [...sectorMap.values()]
+        .map((a) => ({
+            sector: a.sector,
+            avgPct: Number((a.sum / a.count).toFixed(2)),
+            count: a.count,
+            bullish: a.bullish,
+        }))
+        .sort((x, y) => y.avgPct - x.avgPct);
+
     return NextResponse.json(
         {
             timeframe,
-            buying,
-            selling,
-            openMarkets: valid.length ? ["Crypto"] : [],
-            closedMarkets: valid.length ? [] : ["Crypto"],
-            scannedCount: CANDIDATE_INSTRUMENTS.length,
+            coins: valid.map((r) => r.coin),
+            series: valid.map((r) => r.series),
+            sectors,
+            breadth: { bullish, bearish: valid.length - bullish, total: valid.length },
+            scannedCount: SCREENED_SYMBOLS.length,
             validCount: valid.length,
         },
         { headers: { "Cache-Control": "no-store, max-age=0" } }

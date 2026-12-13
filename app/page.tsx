@@ -35,12 +35,19 @@ import {
     Undo2,
     X,
 } from "lucide-react";
+import type { Logical } from "lightweight-charts";
 import CryptoChart from "./components/CryptoChart";
-import GridMiniChart, { ScannerCardItem } from "./components/GridMiniChart";
+import ScreenerView, {
+    ScreenerCoin,
+    ScreenerSector,
+    ScreenerSeries,
+} from "./components/ScreenerView";
 import { ChartDrawing, ChartToolId } from "./lib/drawingPrimitive";
 import {
     ChartMetrics,
     DEFAULT_INDICATORS,
+    DEFAULT_INDICATOR_PERIODS,
+    IndicatorPeriods,
     IndicatorToggles,
     PredictionSummary,
     PriceLineItem,
@@ -56,28 +63,48 @@ import {
     getCurrencySymbol,
 } from "./lib/markets";
 
-interface IndicatorOption {
-    key: keyof IndicatorToggles;
+type IndicatorPeriodKey = "rsi" | "atr" | "stoch" | "adx" | "cci" | "williams" | "bb";
+
+interface IndicatorCatalogItem {
+    id: string;
     label: string;
-    group: "Overlay" | "Oscillator";
+    category: string;
     color: string;
+    keywords: string;
+    toggleKey?: keyof IndicatorToggles;
+    /** SMC/liquidity items map to existing toolbar toggles. */
+    special?: "ob" | "smc" | "liq";
+    periodKeys?: readonly IndicatorPeriodKey[];
 }
 
-const INDICATOR_OPTIONS: readonly IndicatorOption[] = [
-    { key: "ema20", label: "EMA 20", group: "Overlay", color: "#38bdf8" },
-    { key: "ema50", label: "EMA 50", group: "Overlay", color: "#f59e0b" },
-    { key: "ema200", label: "EMA 200", group: "Overlay", color: "#a855f7" },
-    { key: "sma20", label: "SMA 20", group: "Overlay", color: "#ec4899" },
-    {
-        key: "bollingerBands",
-        label: "Bollinger Bands",
-        group: "Overlay",
-        color: "#818cf8",
-    },
-    { key: "vwap", label: "VWAP", group: "Overlay", color: "#14b8a6" },
-    { key: "rsi14", label: "RSI (14)", group: "Oscillator", color: "#c084fc" },
-    { key: "atr14", label: "ATR (14)", group: "Oscillator", color: "#fb923c" },
-    { key: "macd", label: "MACD", group: "Oscillator", color: "#38bdf8" },
+const INDICATOR_CATEGORIES: readonly string[] = [
+    "Trend / Moving Averages",
+    "Momentum / Oscillators",
+    "Volatility",
+    "Volume / Liquidity",
+    "SMC / Price Action",
+];
+
+const INDICATOR_CATALOG: readonly IndicatorCatalogItem[] = [
+    { id: "ema20", label: "EMA 20", category: "Trend / Moving Averages", color: "#38bdf8", keywords: "ema exponential moving average trend", toggleKey: "ema20" },
+    { id: "ema50", label: "EMA 50", category: "Trend / Moving Averages", color: "#f59e0b", keywords: "ema exponential moving average trend", toggleKey: "ema50" },
+    { id: "ema200", label: "EMA 200", category: "Trend / Moving Averages", color: "#a855f7", keywords: "ema exponential moving average trend long term", toggleKey: "ema200" },
+    { id: "sma20", label: "SMA 20", category: "Trend / Moving Averages", color: "#ec4899", keywords: "sma simple moving average trend", toggleKey: "sma20" },
+    { id: "wma20", label: "WMA 20", category: "Trend / Moving Averages", color: "#fb7185", keywords: "wma weighted moving average trend", toggleKey: "wma20" },
+    { id: "vwap", label: "VWAP", category: "Trend / Moving Averages", color: "#14b8a6", keywords: "vwap volume weighted average price trend intraday", toggleKey: "vwap" },
+    { id: "rsi", label: "RSI", category: "Momentum / Oscillators", color: "#c084fc", keywords: "rsi relative strength index momentum oscillator overbought oversold", toggleKey: "rsi14", periodKeys: ["rsi"] },
+    { id: "macd", label: "MACD (12,26,9)", category: "Momentum / Oscillators", color: "#38bdf8", keywords: "macd moving average convergence divergence momentum trend", toggleKey: "macd" },
+    { id: "stoch", label: "Stochastic", category: "Momentum / Oscillators", color: "#38bdf8", keywords: "stochastic stoch %k %d momentum oscillator", toggleKey: "stochastic14", periodKeys: ["stoch"] },
+    { id: "adx", label: "ADX", category: "Momentum / Oscillators", color: "#f472b6", keywords: "adx average directional index trend strength", toggleKey: "adx14", periodKeys: ["adx"] },
+    { id: "cci", label: "CCI", category: "Momentum / Oscillators", color: "#34d399", keywords: "cci commodity channel index momentum oscillator", toggleKey: "cci20", periodKeys: ["cci"] },
+    { id: "williams", label: "Williams %R", category: "Momentum / Oscillators", color: "#facc15", keywords: "williams %r willr momentum oscillator", toggleKey: "williams14", periodKeys: ["williams"] },
+    { id: "bb", label: "Bollinger Bands", category: "Volatility", color: "#818cf8", keywords: "bollinger bands bb volatility stddev", toggleKey: "bollingerBands", periodKeys: ["bb"] },
+    { id: "atr", label: "ATR", category: "Volatility", color: "#fb923c", keywords: "atr average true range volatility", toggleKey: "atr14", periodKeys: ["atr"] },
+    { id: "obv", label: "OBV", category: "Volume / Liquidity", color: "#38bdf8", keywords: "obv on balance volume volume flow liquidity", toggleKey: "obv" },
+    { id: "liq", label: "Liquidity Zones", category: "Volume / Liquidity", color: "#fbbf24", keywords: "liquidity zones bsl ssl swing highs lows volume", special: "liq" },
+    { id: "ob", label: "Order Blocks", category: "SMC / Price Action", color: "#22c55e", keywords: "order block ob smart money smc bullish bearish zones", special: "ob" },
+    { id: "fvg", label: "FVG (Fair Value Gaps)", category: "SMC / Price Action", color: "#14b8a6", keywords: "fvg fair value gap imbalance smc smart money", special: "smc" },
+    { id: "pivots", label: "Pivot Points", category: "SMC / Price Action", color: "#94a3b8", keywords: "pivot points pp r1 r2 s1 s2 daily levels support resistance", toggleKey: "pivots" },
 ];
 
 type OpenMenu = "symbol" | "timeframe" | "indicators" | "lines" | "tools" | null;
@@ -365,9 +392,13 @@ export default function HomePage() {
 
     const [indicators, setIndicators] =
         useState<IndicatorToggles>(DEFAULT_INDICATORS);
+    const [indicatorPeriods, setIndicatorPeriods] =
+        useState<IndicatorPeriods>(DEFAULT_INDICATOR_PERIODS);
+    const [indicatorQuery, setIndicatorQuery] = useState("");
     const [showVolume, setShowVolume] = useState<boolean>(true);
     const [showLiquidity, setShowLiquidity] = useState<boolean>(false);
     const [showSmc, setShowSmc] = useState<boolean>(false);
+    const [showOrderBlocks, setShowOrderBlocks] = useState<boolean>(false);
     const [showSupportResistance, setShowSupportResistance] =
         useState<boolean>(false);
     const [customLines, setCustomLines] = useState<PriceLineItem[]>([]);
@@ -391,10 +422,10 @@ export default function HomePage() {
         loading: boolean;
         error: string | null;
         timeframe: Timeframe | null;
-        buying: ScannerCardItem[];
-        selling: ScannerCardItem[];
-        openMarkets: string[];
-        closedMarkets: string[];
+        coins: ScreenerCoin[];
+        sectors: ScreenerSector[];
+        series: ScreenerSeries[];
+        breadth: { bullish: number; bearish: number; total: number };
         scannedCount: number;
         validCount: number;
     }>({
@@ -402,10 +433,10 @@ export default function HomePage() {
         loading: false,
         error: null,
         timeframe: null,
-        buying: [],
-        selling: [],
-        openMarkets: [],
-        closedMarkets: [],
+        coins: [],
+        sectors: [],
+        series: [],
+        breadth: { bullish: 0, bearish: 0, total: 0 },
         scannedCount: 0,
         validCount: 0,
     });
@@ -543,10 +574,10 @@ export default function HomePage() {
                 { cache: "no-store" }
             );
             const data = (await res.json()) as {
-                buying?: ScannerCardItem[];
-                selling?: ScannerCardItem[];
-                openMarkets?: string[];
-                closedMarkets?: string[];
+                coins?: ScreenerCoin[];
+                sectors?: ScreenerSector[];
+                series?: ScreenerSeries[];
+                breadth?: { bullish: number; bearish: number; total: number };
                 scannedCount?: number;
                 validCount?: number;
                 error?: string;
@@ -559,14 +590,10 @@ export default function HomePage() {
                 loading: false,
                 error: null,
                 timeframe: tf,
-                buying: Array.isArray(data.buying) ? data.buying : [],
-                selling: Array.isArray(data.selling) ? data.selling : [],
-                openMarkets: Array.isArray(data.openMarkets)
-                    ? data.openMarkets
-                    : [],
-                closedMarkets: Array.isArray(data.closedMarkets)
-                    ? data.closedMarkets
-                    : [],
+                coins: Array.isArray(data.coins) ? data.coins : [],
+                sectors: Array.isArray(data.sectors) ? data.sectors : [],
+                series: Array.isArray(data.series) ? data.series : [],
+                breadth: data.breadth ?? { bullish: 0, bearish: 0, total: 0 },
                 scannedCount: data.scannedCount ?? 0,
                 validCount: data.validCount ?? 0,
             }));
@@ -774,19 +801,152 @@ export default function HomePage() {
         return metrics.smc.smcLines;
     }, [showSmc, metrics]);
 
+    // Shaded Order Block zones rendered via the existing rectangle primitive.
+    const orderBlockDrawings = useMemo<ChartDrawing[]>(() => {
+        if (!showOrderBlocks || !metrics) return [];
+        return metrics.smc.orderBlocks
+            .filter((z) => !z.mitigated)
+            .map((z) => ({
+                id: `ob-${z.kind}-${z.index}`,
+                type: "rectangle" as const,
+                p1: { time: null, logical: z.index as Logical, price: z.top },
+                p2: { time: null, logical: z.index as Logical, price: z.bottom },
+                color: z.kind === "bullish" ? "#22c55e" : "#ef4444",
+                label: z.kind === "bullish" ? "Bullish OB" : "Bearish OB",
+                extendRight: true,
+            }));
+    }, [showOrderBlocks, metrics]);
+
+    const pivotLines = useMemo<PriceLineItem[]>(() => {
+        if (!indicators.pivots || !metrics) return [];
+        return metrics.pivots.map((p) => ({
+            id: `pivot-${p.label}`,
+            label: p.label,
+            price: p.price,
+            color:
+                p.label === "PP"
+                    ? "#94a3b8"
+                    : p.label.startsWith("R")
+                      ? "#f87171"
+                      : "#34d399",
+            lineStyle: "dotted" as const,
+            lineWidth: 1 as const,
+            kind: p.label.startsWith("R")
+                ? ("resistance" as const)
+                : p.label.startsWith("S")
+                  ? ("support" as const)
+                  : ("custom" as const),
+        }));
+    }, [indicators.pivots, metrics]);
+
     const allPriceLines = useMemo<PriceLineItem[]>(() => {
         return [
             ...supportResistanceLines,
             ...liquidityLines,
             ...smcLines,
+            ...pivotLines,
             ...customLines,
             ...(prediction?.lines ?? []),
         ];
-    }, [supportResistanceLines, liquidityLines, smcLines, customLines, prediction]);
+    }, [supportResistanceLines, liquidityLines, smcLines, pivotLines, customLines, prediction]);
+
+    const isCatalogActive = useCallback(
+        (item: IndicatorCatalogItem): boolean => {
+            if (item.toggleKey) return indicators[item.toggleKey];
+            if (item.special === "ob") return showOrderBlocks;
+            if (item.special === "smc") return showSmc;
+            if (item.special === "liq") return showLiquidity;
+            return false;
+        },
+        [indicators, showOrderBlocks, showSmc, showLiquidity]
+    );
+
+    const toggleCatalogItem = useCallback(
+        (item: IndicatorCatalogItem) => {
+            if (item.toggleKey) {
+                toggleIndicator(item.toggleKey);
+            } else if (item.special === "ob") {
+                setShowOrderBlocks((v) => !v);
+            } else if (item.special === "smc") {
+                setShowSmc((v) => !v);
+            } else if (item.special === "liq") {
+                setShowLiquidity((v) => !v);
+            }
+        },
+        [toggleIndicator]
+    );
+
+    const stepPeriod = useCallback(
+        (key: IndicatorPeriodKey, delta: number) => {
+            setIndicatorPeriods((prev) => {
+                if (key === "bb") {
+                    return {
+                        ...prev,
+                        bbPeriod: Math.min(100, Math.max(2, prev.bbPeriod + delta)),
+                        bbMult: Number(
+                            Math.min(4, Math.max(0.5, prev.bbMult + delta * 0.25)).toFixed(2)
+                        ),
+                    };
+                }
+                const field =
+                    key === "rsi"
+                        ? "rsi"
+                        : key === "atr"
+                          ? "atr"
+                          : key === "stoch"
+                            ? "stoch"
+                            : key === "adx"
+                              ? "adx"
+                              : key === "cci"
+                                ? "cci"
+                                : "williams";
+                return {
+                    ...prev,
+                    [field]: Math.min(200, Math.max(2, prev[field] + delta)),
+                };
+            });
+        },
+        []
+    );
+
+    const periodLabel = useCallback(
+        (key: IndicatorPeriodKey): string => {
+            if (key === "bb")
+                return `${indicatorPeriods.bbPeriod} · ×${indicatorPeriods.bbMult}`;
+            return String(indicatorPeriods[key]);
+        },
+        [indicatorPeriods]
+    );
+
+    const filteredCatalog = useMemo(() => {
+        const q = indicatorQuery.trim().toLowerCase();
+        return INDICATOR_CATALOG.filter(
+            (item) =>
+                !q ||
+                `${item.label} ${item.keywords} ${item.category}`
+                    .toLowerCase()
+                    .includes(q)
+        );
+    }, [indicatorQuery]);
+
+    const activeChips = useMemo(
+        () =>
+            INDICATOR_CATALOG.filter((item) => isCatalogActive(item)).map((item) => ({
+                item,
+                label: item.periodKeys
+                    ? `${item.label} (${item.periodKeys.map(periodLabel).join(", ")})`
+                    : item.label,
+            })),
+        [isCatalogActive, periodLabel]
+    );
 
     const activeIndicatorCount = useMemo(
-        () => Object.values(indicators).filter(Boolean).length,
-        [indicators]
+        () =>
+            Object.values(indicators).filter(Boolean).length +
+            (showOrderBlocks ? 1 : 0) +
+            (showSmc ? 1 : 0) +
+            (showLiquidity ? 1 : 0),
+        [indicators, showOrderBlocks, showSmc, showLiquidity]
     );
 
     const activeLineCount =
@@ -995,41 +1155,40 @@ export default function HomePage() {
                     <button
                         type="button"
                         onClick={handleToggleSwitchSymbolView}
-                        className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded text-xs font-semibold border transition-colors ${
+                        className={`inline-flex items-center justify-center px-2.5 py-1.5 rounded text-xs font-semibold border transition-colors ${
                             viewMode === "grid"
                                 ? "bg-sky-500 text-slate-950 border-sky-400 hover:bg-sky-400"
                                 : "bg-[#0d1322] border-slate-700 text-slate-200 hover:border-sky-500/60 hover:text-sky-300"
                         }`}
+                        aria-label={
+                            viewMode === "grid"
+                                ? "Back to Single Chart"
+                                : "Switch Symbol — scan live markets and open Top 3 Buying vs Top 3 Selling 6-chart grid"
+                        }
                         title={
                             viewMode === "grid"
                                 ? "Return to single full-screen chart"
-                                : "Scan live markets and open Top 3 Buying vs Top 3 Selling 6-chart grid"
+                                : "Switch Symbol: scan live markets and open Top 3 Buying vs Top 3 Selling 6-chart grid"
                         }
                     >
                         {viewMode === "grid" ? (
-                            <>
-                                <ArrowLeft className="w-3.5 h-3.5" />
-                                <span>Back to Single Chart</span>
-                            </>
+                            <ArrowLeft className="w-3.5 h-3.5" aria-hidden="true" />
                         ) : (
-                            <>
-                                <svg
-                                    viewBox="0 0 24 24"
-                                    fill="none"
-                                    stroke="currentColor"
-                                    strokeWidth="2.2"
-                                    strokeLinecap="round"
-                                    strokeLinejoin="round"
-                                    className="w-3.5 h-3.5 text-sky-400"
-                                    aria-hidden="true"
-                                >
-                                    <path d="M21 12a9 9 0 0 0-15.5-6.3L3 8" />
-                                    <path d="M3 3v5h5" />
-                                    <path d="M3 12a9 9 0 0 0 15.5 6.3L21 16" />
-                                    <path d="M16 16h5v5" />
-                                </svg>
-                                <span>Switch Symbol</span>
-                            </>
+                            <svg
+                                viewBox="0 0 24 24"
+                                fill="none"
+                                stroke="currentColor"
+                                strokeWidth="2.2"
+                                strokeLinecap="round"
+                                strokeLinejoin="round"
+                                className="w-3.5 h-3.5 text-sky-400"
+                                aria-hidden="true"
+                            >
+                                <path d="M21 12a9 9 0 0 0-15.5-6.3L3 8" />
+                                <path d="M3 3v5h5" />
+                                <path d="M3 12a9 9 0 0 0 15.5 6.3L21 16" />
+                                <path d="M16 16h5v5" />
+                            </svg>
                         )}
                     </button>
 
@@ -1126,25 +1285,21 @@ export default function HomePage() {
                         </button>
 
                         {openMenu === "indicators" && (
-                            <div className="absolute right-0 mt-1.5 w-64 bg-[#0d1322] border border-slate-700 rounded-md shadow-xl z-50 p-2">
-                                <div className="flex items-center justify-between px-2 py-1 mb-1 border-b border-slate-800">
+                            <div className="absolute right-0 mt-1.5 w-96 max-w-[92vw] bg-[#0d1322] border border-slate-700 rounded-md shadow-xl z-50 p-2">
+                                <div className="flex items-center justify-between px-2 py-1 mb-2 border-b border-slate-800">
                                     <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-                                        Technical Indicators
+                                        Indicators Library
                                     </span>
                                     <button
                                         type="button"
                                         onClick={() =>
-                                            setIndicators({
-                                                ema20: false,
-                                                ema50: false,
-                                                ema200: false,
-                                                sma20: false,
-                                                rsi14: false,
-                                                atr14: false,
-                                                macd: false,
-                                                bollingerBands: false,
-                                                vwap: false,
-                                            })
+                                            setIndicators(
+                                                Object.fromEntries(
+                                                    Object.keys(DEFAULT_INDICATORS).map(
+                                                        (k) => [k, false]
+                                                    )
+                                                ) as unknown as IndicatorToggles
+                                            )
                                         }
                                         className="text-[11px] text-slate-400 hover:text-rose-400"
                                     >
@@ -1152,47 +1307,139 @@ export default function HomePage() {
                                     </button>
                                 </div>
 
-                                <div className="space-y-0.5 max-h-80 overflow-y-auto">
-                                    {INDICATOR_OPTIONS.map((opt) => {
-                                        const active = indicators[opt.key];
-                                        return (
+                                <div className="relative mb-2">
+                                    <Search className="w-3.5 h-3.5 text-slate-500 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                                    <input
+                                        type="text"
+                                        value={indicatorQuery}
+                                        onChange={(e) =>
+                                            setIndicatorQuery(e.target.value)
+                                        }
+                                        placeholder="Search indicators (name, abbreviation, category)…"
+                                        autoFocus
+                                        className="w-full bg-[#070b13] border border-slate-700 rounded pl-8 pr-2.5 py-1.5 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-sky-500"
+                                    />
+                                </div>
+
+                                <div className="max-h-96 overflow-y-auto pr-0.5">
+                                    {filteredCatalog.length === 0 ? (
+                                        <div className="px-2 py-6 text-center text-xs text-slate-500 space-y-2">
+                                            <div>
+                                                No matching indicator found for &ldquo;
+                                                {indicatorQuery}&rdquo;
+                                            </div>
                                             <button
-                                                key={opt.key}
                                                 type="button"
-                                                onClick={() =>
-                                                    toggleIndicator(opt.key)
-                                                }
-                                                className={`w-full flex items-center justify-between px-2 py-1.5 rounded text-xs transition-colors ${active
-                                                        ? "bg-slate-800/90 text-white"
-                                                        : "text-slate-300 hover:bg-slate-800/50"
-                                                    }`}
+                                                onClick={() => setIndicatorQuery("")}
+                                                className="text-sky-400 underline underline-offset-2 hover:text-sky-300"
                                             >
-                                                <span className="flex items-center gap-2">
-                                                    <span
-                                                        className="w-2 h-2 rounded-full"
-                                                        style={{
-                                                            backgroundColor:
-                                                                opt.color,
-                                                        }}
-                                                    />
-                                                    <span>{opt.label}</span>
-                                                </span>
-                                                <span className="flex items-center gap-2">
-                                                    <span className="text-[10px] text-slate-500">
-                                                        {opt.group}
-                                                    </span>
-                                                    <span
-                                                        className={`w-3.5 h-3.5 rounded border flex items-center justify-center text-[10px] ${active
-                                                                ? "bg-sky-500 border-sky-400 text-slate-950 font-bold"
-                                                                : "border-slate-600"
-                                                            }`}
-                                                    >
-                                                        {active ? "✓" : ""}
-                                                    </span>
-                                                </span>
+                                                Clear search
                                             </button>
-                                        );
-                                    })}
+                                        </div>
+                                    ) : (
+                                        INDICATOR_CATEGORIES.map((category) => {
+                                            const items = filteredCatalog.filter(
+                                                (i) => i.category === category
+                                            );
+                                            if (items.length === 0) return null;
+                                            return (
+                                                <div key={category} className="mb-2">
+                                                    <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-slate-500 border-b border-slate-800/80 mb-1">
+                                                        {category}
+                                                    </div>
+                                                    <div className="space-y-0.5">
+                                                        {items.map((item) => {
+                                                            const active =
+                                                                isCatalogActive(item);
+                                                            return (
+                                                                <div
+                                                                    key={item.id}
+                                                                    role="button"
+                                                                    tabIndex={0}
+                                                                    onClick={() =>
+                                                                        toggleCatalogItem(item)
+                                                                    }
+                                                                    onKeyDown={(e) => {
+                                                                        if (e.key === "Enter" || e.key === " ") {
+                                                                            e.preventDefault();
+                                                                            toggleCatalogItem(item);
+                                                                        }
+                                                                    }}
+                                                                    className={`w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded text-xs cursor-pointer transition-colors ${active
+                                                                        ? "bg-slate-800/90 text-white"
+                                                                        : "text-slate-300 hover:bg-slate-800/50"
+                                                                        }`}
+                                                                >
+                                                                    <span className="flex items-center gap-2 min-w-0">
+                                                                        <span
+                                                                            className="w-2 h-2 rounded-full shrink-0"
+                                                                            style={{
+                                                                                backgroundColor:
+                                                                                    item.color,
+                                                                            }}
+                                                                        />
+                                                                        <span className="truncate">
+                                                                            {item.label}
+                                                                        </span>
+                                                                    </span>
+                                                                    <span className="flex items-center gap-1.5 shrink-0">
+                                                                        {item.periodKeys && (
+                                                                            <span className="flex items-center gap-0.5 font-mono text-[10px] text-slate-400">
+                                                                                <button
+                                                                                    type="button"
+                                                                                    aria-label={`Decrease ${item.label} period`}
+                                                                                    onClick={(e) => {
+                                                                                        e.stopPropagation();
+                                                                                        item.periodKeys!.forEach((pk) =>
+                                                                                            stepPeriod(pk, -1)
+                                                                                        );
+                                                                                    }}
+                                                                                    className="w-4 h-4 rounded bg-slate-700/70 hover:bg-slate-600 text-slate-200 leading-none"
+                                                                                >
+                                                                                    −
+                                                                                </button>
+                                                                                <span className="min-w-9 text-center tabular-nums">
+                                                                                    {item.periodKeys
+                                                                                        .map(periodLabel)
+                                                                                        .join(" · ")}
+                                                                                </span>
+                                                                                <button
+                                                                                    type="button"
+                                                                                    aria-label={`Increase ${item.label} period`}
+                                                                                    onClick={(e) => {
+                                                                                        e.stopPropagation();
+                                                                                        item.periodKeys!.forEach((pk) =>
+                                                                                            stepPeriod(pk, 1)
+                                                                                        );
+                                                                                    }}
+                                                                                    className="w-4 h-4 rounded bg-slate-700/70 hover:bg-slate-600 text-slate-200 leading-none"
+                                                                                >
+                                                                                    +
+                                                                                </button>
+                                                                            </span>
+                                                                        )}
+                                                                        <span
+                                                                            className={`w-3.5 h-3.5 rounded border flex items-center justify-center text-[10px] ${active
+                                                                                ? "bg-sky-500 border-sky-400 text-slate-950 font-bold"
+                                                                                : "border-slate-600"
+                                                                                }`}
+                                                                        >
+                                                                            {active ? "✓" : ""}
+                                                                        </span>
+                                                                    </span>
+                                                                </div>
+                                                            );
+                                                        })}
+                                                    </div>
+                                                </div>
+                                            );
+                                        })
+                                    )}
+                                </div>
+
+                                <div className="mt-1 pt-1.5 border-t border-slate-800 px-1 text-[10px] text-slate-500 font-mono">
+                                    {activeChips.length} active · −/+ adjusts
+                                    period where applicable
                                 </div>
                             </div>
                         )}
@@ -1516,6 +1763,20 @@ export default function HomePage() {
                         <span>SMC</span>
                     </button>
 
+                    {/* Order Block Toggle */}
+                    <button
+                        type="button"
+                        onClick={() => setShowOrderBlocks((v) => !v)}
+                        title="Toggle Order Block zones (last opposing candle before a strong impulsive BOS move)"
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded text-xs font-medium border transition-colors ${showOrderBlocks
+                                ? "bg-emerald-500/15 border-emerald-500/40 text-emerald-300"
+                                : "bg-[#0d1322] border-slate-800 text-slate-300 hover:border-slate-700"
+                            }`}
+                    >
+                        <Square className="w-3.5 h-3.5" />
+                        <span>Order Block</span>
+                    </button>
+
                     {/* Prediction Button */}
                     <button
                         type="button"
@@ -1532,13 +1793,43 @@ export default function HomePage() {
                 </div>
             </header>
 
+            {/* Active Indicators Chips */}
+            {viewMode === "single" && activeChips.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5 px-3 py-1 bg-[#070b13] border-b border-slate-800">
+                    <span className="text-[10px] font-mono text-slate-500 uppercase tracking-wider">
+                        Active:
+                    </span>
+                    {activeChips.map(({ item, label }) => (
+                        <span
+                            key={item.id}
+                            className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-slate-800 border border-slate-700 text-[10px] font-mono text-slate-200"
+                        >
+                            <span
+                                className="w-1.5 h-1.5 rounded-full"
+                                style={{ backgroundColor: item.color }}
+                            />
+                            {label}
+                            <button
+                                type="button"
+                                aria-label={`Remove ${label}`}
+                                title={`Remove ${label}`}
+                                onClick={() => toggleCatalogItem(item)}
+                                className="text-slate-400 hover:text-rose-400 leading-none"
+                            >
+                                ×
+                            </button>
+                        </span>
+                    ))}
+                </div>
+            )}
+
             {/* Docked Prediction Summary Strip (shown when Prediction is active) */}
             {prediction && (
                 <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 bg-[#090e1a] border-b border-slate-800 text-[11px]">
                     {prediction.summary.smcSignal === "NO_TRADE" ? (
                         <div className="flex flex-wrap items-center gap-3 font-mono">
-                            <span className="px-2 py-0.5 rounded font-semibold uppercase text-[10px] border border-amber-500/40 bg-amber-500/10 text-amber-300">
-                                NO TRADE ({prediction.summary.timeframe})
+                            <span className="px-2 py-0.5 rounded font-semibold uppercase text-[10px] border border-rose-500/50 bg-rose-500/15 text-rose-300">
+                                DO NOT BUY / NO VALID TRADE SETUP ({prediction.summary.timeframe})
                             </span>
                             <span className="text-slate-300">
                                 {prediction.summary.noTradeReason ??
@@ -1553,14 +1844,20 @@ export default function HomePage() {
                                     : "border-rose-500/40 bg-rose-500/10 text-rose-300"
                                 }`}
                         >
-                            SMC {prediction.summary.smcSignal} ({prediction.summary.confluenceLabel})
+                            {prediction.summary.smcSignal === "LONG" ? "BUY / LONG" : "SELL / SHORT"} ({prediction.summary.confluenceLabel})
                         </span>
 
-                        <span className="text-slate-400">
-                            Entry ({prediction.summary.timeframe}):{" "}
-                            <span className="text-slate-100 font-semibold">
+                        <span className="text-sky-300">
+                            Entry Zone:{" "}
+                            <span className="font-semibold">
                                 {currencySymbol}
-                                {formatPrice(prediction.summary.basePrice)}
+                                {formatPrice(prediction.summary.entryZoneLow)} – {currencySymbol}
+                                {formatPrice(prediction.summary.entryZoneHigh)}
+                            </span>{" "}
+                            <span className="text-sky-400/80">
+                                · RR 1:{prediction.summary.riskReward.toFixed(2)} · Projected move to TP2{" "}
+                                {prediction.summary.tp2.pct >= 0 ? "+" : ""}
+                                {prediction.summary.tp2.pct}%
                             </span>
                         </span>
 
@@ -1620,7 +1917,7 @@ export default function HomePage() {
 
                     <div className="flex items-center gap-3">
                         <span className="text-slate-400">
-                            Scores (1–100) are technical probability estimates from ATR, swing structure &amp; EMA/RSI.
+                            Strict gate: SMC/BOS + MACD + volume + RR ≥ 1:2 to TP2 — otherwise NO TRADE.
                         </span>
                         <button
                             type="button"
@@ -1733,10 +2030,11 @@ export default function HomePage() {
                         instrument={activeInstrument}
                         timeframe={timeframe}
                         indicators={indicators}
+                        indicatorPeriods={indicatorPeriods}
                         showVolume={showVolume}
                         priceLines={allPriceLines}
                         activeTool={activeTool}
-                        drawings={drawings}
+                        drawings={[...drawings, ...orderBlockDrawings]}
                         hideDrawings={hideDrawings}
                         calloutText={calloutText}
                         onAddDrawing={handleAddDrawing}
@@ -1753,24 +2051,14 @@ export default function HomePage() {
                     <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 bg-[#090e1a] border-b border-slate-800 text-[11px] font-mono">
                         <div className="flex flex-wrap items-center gap-2.5">
                             <span className="text-slate-200 font-semibold">
-                                Open Markets Live Scan · {timeframe}
+                                Crypto Market Breadth &amp; Screener · {timeframe}
                             </span>
-                            {scannerData.openMarkets.length > 0 && (
-                                <span className="px-1.5 py-0.5 rounded bg-emerald-500/10 border border-emerald-500/30 text-emerald-300">
-                                    Open: {scannerData.openMarkets.join(", ")}
-                                </span>
-                            )}
-                            {scannerData.closedMarkets.length > 0 && (
-                                <span className="px-1.5 py-0.5 rounded bg-slate-800/80 border border-slate-700 text-slate-400">
-                                    Closed (Excluded):{" "}
-                                    {scannerData.closedMarkets.join(", ")}
-                                </span>
-                            )}
                             {!scannerData.loading &&
                                 scannerData.validCount > 0 && (
                                     <span className="text-slate-500">
-                                        {scannerData.validCount} live · click
-                                        any card to open
+                                        {scannerData.breadth.bullish}↑ /{" "}
+                                        {scannerData.breadth.bearish}↓ · click any
+                                        card to open its chart
                                     </span>
                                 )}
                         </div>
@@ -1830,73 +2118,19 @@ export default function HomePage() {
                             </div>
                         </div>
                     ) : (
-                        <div className="flex-1 min-h-0 p-2 grid grid-cols-1 lg:grid-cols-2 gap-2 overflow-y-auto lg:overflow-hidden">
-                            {/* Left Column (3 rows): Top 3 Buying */}
-                            <div className="grid grid-rows-3 gap-2 min-h-0">
-                                {[0, 1, 2].map((slotIdx) => {
-                                    const card = scannerData.buying[slotIdx];
-                                    if (!card) {
-                                        return (
-                                            <div
-                                                key={`buy-empty-${slotIdx}`}
-                                                className="flex flex-col items-center justify-center rounded border border-dashed border-slate-800 bg-[#080c15] px-4 text-center text-xs font-mono text-slate-500"
-                                            >
-                                                <span className="text-emerald-400/70 font-semibold mb-0.5">
-                                                    Top Buying #{slotIdx + 1}
-                                                </span>
-                                                <span>
-                                                    No additional open live
-                                                    buying-momentum symbol
-                                                    available
-                                                </span>
-                                            </div>
-                                        );
-                                    }
-                                    return (
-                                        <GridMiniChart
-                                            key={`buy-${scannerData.seq}-${card.instrument.symbol}-${timeframe}`}
-                                            item={card}
-                                            timeframe={timeframe}
-                                            rank={slotIdx + 1}
-                                            onSelect={handleSelectFromGrid}
-                                        />
-                                    );
-                                })}
-                            </div>
-
-                            {/* Right Column (3 rows): Top 3 Selling */}
-                            <div className="grid grid-rows-3 gap-2 min-h-0">
-                                {[0, 1, 2].map((slotIdx) => {
-                                    const card = scannerData.selling[slotIdx];
-                                    if (!card) {
-                                        return (
-                                            <div
-                                                key={`sell-empty-${slotIdx}`}
-                                                className="flex flex-col items-center justify-center rounded border border-dashed border-slate-800 bg-[#080c15] px-4 text-center text-xs font-mono text-slate-500"
-                                            >
-                                                <span className="text-rose-400/70 font-semibold mb-0.5">
-                                                    Top Selling #{slotIdx + 1}
-                                                </span>
-                                                <span>
-                                                    No additional open live
-                                                    selling-momentum symbol
-                                                    available
-                                                </span>
-                                            </div>
-                                        );
-                                    }
-                                    return (
-                                        <GridMiniChart
-                                            key={`sell-${scannerData.seq}-${card.instrument.symbol}-${timeframe}`}
-                                            item={card}
-                                            timeframe={timeframe}
-                                            rank={slotIdx + 1}
-                                            onSelect={handleSelectFromGrid}
-                                        />
-                                    );
-                                })}
-                            </div>
-                        </div>
+                        <ScreenerView
+                            coins={scannerData.coins}
+                            sectors={scannerData.sectors}
+                            series={scannerData.series}
+                            breadth={scannerData.breadth}
+                            timeframe={timeframe}
+                            loading={scannerData.loading}
+                            error={scannerData.error}
+                            scannedCount={scannerData.scannedCount}
+                            onSelect={handleSelectFromGrid}
+                            onBack={() => setViewMode("single")}
+                            onRetry={() => void runMomentumScan(timeframe)}
+                        />
                     )}
                 </section>
             )}

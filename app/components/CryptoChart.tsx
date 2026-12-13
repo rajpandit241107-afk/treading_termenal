@@ -26,16 +26,24 @@ import {
 } from "../lib/drawingPrimitive";
 import {
     ChartMetrics,
+    DEFAULT_INDICATOR_PERIODS,
+    IndicatorPeriods,
     IndicatorToggles,
     PriceLineItem,
     buildChartMetrics,
+    calculateADX,
     calculateATR,
     calculateBollingerBands,
+    calculateCCI,
     calculateEMA,
     calculateMACD,
+    calculateOBV,
     calculateRSI,
     calculateSMA,
+    calculateStochastic,
     calculateVWAP,
+    calculateWMA,
+    calculateWilliamsR,
     computeLinearRegression,
     formatPrice,
 } from "../lib/indicators";
@@ -54,6 +62,7 @@ interface CryptoChartProps {
     instrument: InstrumentDef;
     timeframe: Timeframe;
     indicators: IndicatorToggles;
+    indicatorPeriods?: IndicatorPeriods;
     showVolume: boolean;
     priceLines: PriceLineItem[];
     activeTool: ChartToolId;
@@ -145,6 +154,7 @@ export default function CryptoChart({
     instrument,
     timeframe,
     indicators,
+    indicatorPeriods,
     showVolume,
     priceLines,
     activeTool,
@@ -168,6 +178,7 @@ export default function CryptoChart({
     const ema50SeriesRef = useRef<ISeriesApi<"Line"> | null>(null);
     const ema200SeriesRef = useRef<ISeriesApi<"Line"> | null>(null);
     const sma20SeriesRef = useRef<ISeriesApi<"Line"> | null>(null);
+    const wma20SeriesRef = useRef<ISeriesApi<"Line"> | null>(null);
     const vwapSeriesRef = useRef<ISeriesApi<"Line"> | null>(null);
     const bbUpperSeriesRef = useRef<ISeriesApi<"Line"> | null>(null);
     const bbMiddleSeriesRef = useRef<ISeriesApi<"Line"> | null>(null);
@@ -185,6 +196,18 @@ export default function CryptoChart({
     const macdSignalSeriesRef = useRef<ISeriesApi<"Line"> | null>(null);
     const macdHistSeriesRef = useRef<ISeriesApi<"Histogram"> | null>(null);
 
+    const stochPaneRef = useRef<IPaneApi<Time> | null>(null);
+    const stochKSeriesRef = useRef<ISeriesApi<"Line"> | null>(null);
+    const stochDSeriesRef = useRef<ISeriesApi<"Line"> | null>(null);
+    const adxPaneRef = useRef<IPaneApi<Time> | null>(null);
+    const adxSeriesRef = useRef<ISeriesApi<"Line"> | null>(null);
+    const cciPaneRef = useRef<IPaneApi<Time> | null>(null);
+    const cciSeriesRef = useRef<ISeriesApi<"Line"> | null>(null);
+    const williamsPaneRef = useRef<IPaneApi<Time> | null>(null);
+    const williamsSeriesRef = useRef<ISeriesApi<"Line"> | null>(null);
+    const obvPaneRef = useRef<IPaneApi<Time> | null>(null);
+    const obvSeriesRef = useRef<ISeriesApi<"Line"> | null>(null);
+
     // Active price lines, drawing primitive & candle buffers
     const activePriceLinesRef = useRef<IPriceLine[]>([]);
     const drawingPrimitiveRef = useRef<ChartDrawingPrimitive | null>(null);
@@ -196,6 +219,10 @@ export default function CryptoChart({
 
     // Prop refs updated inside useEffect to comply with React 19 hooks rules
     const indicatorsRef = useRef<IndicatorToggles>(indicators);
+    const periodsRef = useRef<IndicatorPeriods>({
+        ...DEFAULT_INDICATOR_PERIODS,
+        ...indicatorPeriods,
+    });
     const showVolumeRef = useRef<boolean>(showVolume);
     const timeframeRef = useRef<Timeframe>(timeframe);
     const activeToolRef = useRef<ChartToolId>(activeTool);
@@ -216,6 +243,7 @@ export default function CryptoChart({
 
     useEffect(() => {
         indicatorsRef.current = indicators;
+        periodsRef.current = { ...DEFAULT_INDICATOR_PERIODS, ...indicatorPeriods };
         showVolumeRef.current = showVolume;
         timeframeRef.current = timeframe;
         activeToolRef.current = activeTool;
@@ -231,6 +259,7 @@ export default function CryptoChart({
         onUnavailableRef.current = onInstrumentUnavailable;
     }, [
         indicators,
+        indicatorPeriods,
         showVolume,
         timeframe,
         activeTool,
@@ -280,7 +309,8 @@ export default function CryptoChart({
             candles: OHLCVCandle[],
             active: IndicatorToggles,
             tf: Timeframe,
-            volumeVisible: boolean
+            volumeVisible: boolean,
+            periods: IndicatorPeriods
         ) => {
             if (volumeSeriesRef.current) {
                 volumeSeriesRef.current.setData(
@@ -312,6 +342,11 @@ export default function CryptoChart({
                     active.vwap ? calculateVWAP(candles, tf) : []
                 );
             }
+            if (wma20SeriesRef.current) {
+                wma20SeriesRef.current.setData(
+                    active.wma20 ? calculateWMA(candles, 20) : []
+                );
+            }
 
             if (
                 bbUpperSeriesRef.current &&
@@ -319,7 +354,11 @@ export default function CryptoChart({
                 bbLowerSeriesRef.current
             ) {
                 if (active.bollingerBands) {
-                    const bb = calculateBollingerBands(candles, 20, 2);
+                    const bb = calculateBollingerBands(
+                        candles,
+                        periods.bbPeriod,
+                        periods.bbMult
+                    );
                     bbUpperSeriesRef.current.setData(bb.upper);
                     bbMiddleSeriesRef.current.setData(bb.middle);
                     bbLowerSeriesRef.current.setData(bb.lower);
@@ -331,10 +370,29 @@ export default function CryptoChart({
             }
 
             if (rsiSeriesRef.current && active.rsi14) {
-                rsiSeriesRef.current.setData(calculateRSI(candles, 14));
+                rsiSeriesRef.current.setData(calculateRSI(candles, periods.rsi));
             }
             if (atrSeriesRef.current && active.atr14) {
-                atrSeriesRef.current.setData(calculateATR(candles, 14));
+                atrSeriesRef.current.setData(calculateATR(candles, periods.atr));
+            }
+            if (stochKSeriesRef.current && stochDSeriesRef.current && active.stochastic14) {
+                const stoch = calculateStochastic(candles, periods.stoch, 3);
+                stochKSeriesRef.current.setData(stoch.k);
+                stochDSeriesRef.current.setData(stoch.d);
+            }
+            if (adxSeriesRef.current && active.adx14) {
+                adxSeriesRef.current.setData(calculateADX(candles, periods.adx));
+            }
+            if (cciSeriesRef.current && active.cci20) {
+                cciSeriesRef.current.setData(calculateCCI(candles, periods.cci));
+            }
+            if (williamsSeriesRef.current && active.williams14) {
+                williamsSeriesRef.current.setData(
+                    calculateWilliamsR(candles, periods.williams)
+                );
+            }
+            if (obvSeriesRef.current && active.obv) {
+                obvSeriesRef.current.setData(calculateOBV(candles));
             }
             if (
                 macdLineSeriesRef.current &&
@@ -461,6 +519,11 @@ export default function CryptoChart({
             ...overlayBase,
             color: "#14b8a6",
         });
+        const wma20Series = chart.addSeries(LineSeries, {
+            ...overlayBase,
+            color: "#fb7185",
+            lineStyle: LineStyle.Dotted,
+        });
 
         const bbUpperSeries = chart.addSeries(LineSeries, {
             ...overlayBase,
@@ -490,6 +553,7 @@ export default function CryptoChart({
         ema50SeriesRef.current = ema50Series;
         ema200SeriesRef.current = ema200Series;
         sma20SeriesRef.current = sma20Series;
+        wma20SeriesRef.current = wma20Series;
         vwapSeriesRef.current = vwapSeries;
         bbUpperSeriesRef.current = bbUpperSeries;
         bbMiddleSeriesRef.current = bbMiddleSeries;
@@ -859,6 +923,17 @@ export default function CryptoChart({
             atrPaneRef.current = null;
             atrSeriesRef.current = null;
             macdPaneRef.current = null;
+            stochPaneRef.current = null;
+            stochKSeriesRef.current = null;
+            stochDSeriesRef.current = null;
+            adxPaneRef.current = null;
+            adxSeriesRef.current = null;
+            cciPaneRef.current = null;
+            cciSeriesRef.current = null;
+            williamsPaneRef.current = null;
+            williamsSeriesRef.current = null;
+            obvPaneRef.current = null;
+            obvSeriesRef.current = null;
             macdLineSeriesRef.current = null;
             macdSignalSeriesRef.current = null;
             macdHistSeriesRef.current = null;
@@ -881,6 +956,7 @@ export default function CryptoChart({
         ema50SeriesRef.current?.applyOptions({ visible: indicators.ema50 });
         ema200SeriesRef.current?.applyOptions({ visible: indicators.ema200 });
         sma20SeriesRef.current?.applyOptions({ visible: indicators.sma20 });
+        wma20SeriesRef.current?.applyOptions({ visible: indicators.wma20 });
         vwapSeriesRef.current?.applyOptions({ visible: indicators.vwap });
 
         bbUpperSeriesRef.current?.applyOptions({
@@ -1005,15 +1081,100 @@ export default function CryptoChart({
             }
         }
 
+        // Generic single-line sub-pane lifecycle (Stochastic handled below).
+        const syncLinePane = (
+            enabled: boolean,
+            paneRef: React.RefObject<IPaneApi<Time> | null>,
+            seriesRef: React.RefObject<ISeriesApi<"Line"> | null>,
+            color: string,
+            title: string
+        ) => {
+            if (enabled && !seriesRef.current) {
+                const pane = chart.addPane();
+                seriesRef.current = pane.addSeries(LineSeries, {
+                    color,
+                    lineWidth: 2,
+                    priceLineVisible: false,
+                    lastValueVisible: true,
+                    title,
+                });
+                paneRef.current = pane;
+            } else if (!enabled && seriesRef.current) {
+                chart.removeSeries(seriesRef.current);
+                seriesRef.current = null;
+                if (paneRef.current) {
+                    const idx = chart.panes().indexOf(paneRef.current);
+                    if (idx > 0) chart.removePane(idx);
+                    paneRef.current = null;
+                }
+            }
+        };
+        syncLinePane(indicators.adx14, adxPaneRef, adxSeriesRef, "#f472b6", "ADX");
+        syncLinePane(indicators.cci20, cciPaneRef, cciSeriesRef, "#34d399", "CCI");
+        syncLinePane(indicators.williams14, williamsPaneRef, williamsSeriesRef, "#facc15", "Williams %R");
+        syncLinePane(indicators.obv, obvPaneRef, obvSeriesRef, "#38bdf8", "OBV");
+
+        // Stochastic (14,3) sub-pane: %K + %D with 20/80 guides
+        if (indicators.stochastic14 && !stochKSeriesRef.current) {
+            const pane = chart.addPane();
+            const kSeries = pane.addSeries(LineSeries, {
+                color: "#38bdf8",
+                lineWidth: 2,
+                priceLineVisible: false,
+                lastValueVisible: true,
+                title: "Stoch %K",
+            });
+            const dSeries = pane.addSeries(LineSeries, {
+                color: "#f59e0b",
+                lineWidth: 1,
+                priceLineVisible: false,
+                lastValueVisible: true,
+                title: "Stoch %D",
+            });
+            kSeries.createPriceLine({
+                price: 80,
+                color: "rgba(239, 68, 68, 0.55)",
+                lineWidth: 1,
+                lineStyle: LineStyle.Dashed,
+                axisLabelVisible: true,
+                title: "80",
+            });
+            kSeries.createPriceLine({
+                price: 20,
+                color: "rgba(16, 185, 129, 0.55)",
+                lineWidth: 1,
+                lineStyle: LineStyle.Dashed,
+                axisLabelVisible: true,
+                title: "20",
+            });
+            stochPaneRef.current = pane;
+            stochKSeriesRef.current = kSeries;
+            stochDSeriesRef.current = dSeries;
+        } else if (!indicators.stochastic14 && stochKSeriesRef.current) {
+            if (stochDSeriesRef.current) {
+                chart.removeSeries(stochDSeriesRef.current);
+                stochDSeriesRef.current = null;
+            }
+            chart.removeSeries(stochKSeriesRef.current);
+            stochKSeriesRef.current = null;
+            if (stochPaneRef.current) {
+                const idx = chart.panes().indexOf(stochPaneRef.current);
+                if (idx > 0) chart.removePane(idx);
+                stochPaneRef.current = null;
+            }
+        }
+
         rebalancePanes(chart);
         syncIndicatorSeriesData(
             candlesRef.current,
             indicators,
             timeframe,
-            showVolume
+            showVolume,
+            periodsRef.current
         );
     }, [
         indicators,
+        indicatorPeriods,
         showVolume,
         timeframe,
         rebalancePanes,
@@ -1039,7 +1200,8 @@ export default function CryptoChart({
             [],
             indicatorsRef.current,
             timeframe,
-            showVolumeRef.current
+            showVolumeRef.current,
+            periodsRef.current
         );
 
         async function loadCryptoFeed() {
@@ -1068,7 +1230,8 @@ export default function CryptoChart({
                     formatted,
                     indicatorsRef.current,
                     timeframe,
-                    showVolumeRef.current
+                    showVolumeRef.current,
+                    periodsRef.current
                 );
 
                 const latest = formatted[formatted.length - 1];
@@ -1182,7 +1345,8 @@ export default function CryptoChart({
                         candlesRef.current,
                         indicatorsRef.current,
                         tf,
-                        showVolumeRef.current
+                        showVolumeRef.current,
+                        periodsRef.current
                     );
                     emitMetrics(candlesRef.current);
                 };
@@ -1237,7 +1401,8 @@ export default function CryptoChart({
                     candles,
                     indicatorsRef.current,
                     timeframe,
-                    showVolumeRef.current
+                    showVolumeRef.current,
+                    periodsRef.current
                 );
 
                 const latest = candles[candles.length - 1];
@@ -1357,17 +1522,25 @@ export default function CryptoChart({
         );
     }, [drawings, hideDrawings, instrument.currency]);
 
+    const legendPeriods = { ...DEFAULT_INDICATOR_PERIODS, ...indicatorPeriods };
     const activeOverlayLegend = [
         indicators.ema20 && { label: "EMA 20", color: "#38bdf8" },
         indicators.ema50 && { label: "EMA 50", color: "#f59e0b" },
         indicators.ema200 && { label: "EMA 200", color: "#a855f7" },
         indicators.sma20 && { label: "SMA 20", color: "#ec4899" },
+        indicators.wma20 && { label: "WMA 20", color: "#fb7185" },
+        indicators.pivots && { label: "Pivots", color: "#94a3b8" },
         indicators.bollingerBands && { label: "BB(20,2)", color: "#818cf8" },
         indicators.vwap && { label: "VWAP", color: "#14b8a6" },
         showVolume && { label: "Volume", color: "#10b981" },
         indicators.rsi14 && { label: "RSI(14)", color: "#c084fc" },
         indicators.atr14 && { label: "ATR(14)", color: "#fb923c" },
         indicators.macd && { label: "MACD(12,26,9)", color: "#38bdf8" },
+        indicators.stochastic14 && { label: `Stoch(${legendPeriods.stoch},3)`, color: "#38bdf8" },
+        indicators.adx14 && { label: `ADX(${legendPeriods.adx})`, color: "#f472b6" },
+        indicators.cci20 && { label: `CCI(${legendPeriods.cci})`, color: "#34d399" },
+        indicators.williams14 && { label: `Williams %R(${legendPeriods.williams})`, color: "#facc15" },
+        indicators.obv && { label: "OBV", color: "#38bdf8" },
     ].filter(Boolean) as { label: string; color: string }[];
 
     const isCandleUp = ohlcReadout ? ohlcReadout.close >= ohlcReadout.open : true;

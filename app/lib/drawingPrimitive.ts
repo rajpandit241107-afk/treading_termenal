@@ -92,6 +92,10 @@ export type ChartDrawing =
           type: "fibRetracement" | "fibTimeZone" | "measure" | "dateRange" | "rectangle";
           p1: ChartAnchor;
           p2: ChartAnchor;
+          /** Optional zone styling (e.g. Order Blocks); defaults keep user rectangles unchanged. */
+          color?: string;
+          label?: string;
+          extendRight?: boolean;
       }
     | {
           id: string;
@@ -960,13 +964,17 @@ export class ChartDrawingPrimitive implements ISeriesPrimitive<Time> {
                 if (!c1 || !c2) break;
 
                 const xMin = Math.min(c1.x, c2.x);
+                const xMax = item.extendRight ? width : Math.max(c1.x, c2.x);
                 const yMin = Math.min(c1.y, c2.y);
-                const rectW = Math.abs(c2.x - c1.x);
+                const rectW = Math.abs(xMax - xMin);
                 const rectH = Math.abs(c2.y - c1.y);
+                const zoneColor = item.color ?? "#38bdf8";
 
-                ctx.fillStyle = "rgba(56, 189, 248, 0.12)";
+                ctx.fillStyle = item.color
+                    ? `${item.color}2e`
+                    : "rgba(56, 189, 248, 0.12)";
                 ctx.fillRect(xMin, yMin, rectW, rectH);
-                ctx.strokeStyle = "#38bdf8";
+                ctx.strokeStyle = zoneColor;
                 ctx.lineWidth = 1.5;
                 if (isDraft) ctx.setLineDash([5, 4]);
                 ctx.strokeRect(xMin, yMin, rectW, rectH);
@@ -976,11 +984,12 @@ export class ChartDrawingPrimitive implements ISeriesPrimitive<Time> {
                 const lo = Math.min(item.p1.price, item.p2.price);
                 this.drawLabelPill(
                     ctx,
-                    `${this._currencySymbol}${formatPrice(lo)} – ${this._currencySymbol}${formatPrice(hi)}`,
+                    item.label ??
+                        `${this._currencySymbol}${formatPrice(lo)} – ${this._currencySymbol}${formatPrice(hi)}`,
                     Math.max(8, Math.min(xMin, width - 160)),
                     Math.max(6, yMin - 21),
-                    "#38bdf8",
-                    "#bae6fd"
+                    zoneColor,
+                    item.color ? "#f1f5f9" : "#bae6fd"
                 );
                 break;
             }

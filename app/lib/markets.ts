@@ -311,6 +311,37 @@ export function findInstrument(symbol: string): InstrumentDef {
     );
 }
 
+/** ~44 liquid USDT pairs scanned by the Screener (kept bounded for rate limits). */
+export const SCREENED_SYMBOLS: readonly string[] = [
+    "BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT", "XRPUSDT", "ADAUSDT", "DOGEUSDT",
+    "TRXUSDT", "AVAXUSDT", "LINKUSDT", "DOTUSDT", "LTCUSDT", "NEARUSDT", "UNIUSDT",
+    "APTUSDT", "ARBUSDT", "OPUSDT", "INJUSDT", "SUIUSDT", "PEPEUSDT", "WIFUSDT",
+    "BONKUSDT", "FLOKIUSDT", "SHIBUSDT", "AAVEUSDT", "MKRUSDT", "SNXUSDT", "CRVUSDT",
+    "LDOUSDT", "SANDUSDT", "MANAUSDT", "AXSUSDT", "GALAUSDT", "IMXUSDT", "FETUSDT",
+    "RENDERUSDT", "TAOUSDT", "FILUSDT", "XLMUSDT", "ETCUSDT", "XMRUSDT", "ZECUSDT",
+    "DASHUSDT", "THETAUSDT", "TONUSDT",
+];
+
+export const SECTOR_BY_BASE: Readonly<Record<string, string>> = {
+    BTC: "Layer 1", ETH: "Layer 1", SOL: "Layer 1", BNB: "Layer 1", XRP: "Layer 1",
+    ADA: "Layer 1", TRX: "Layer 1", AVAX: "Layer 1", NEAR: "Layer 1", LTC: "Layer 1",
+    DOT: "Layer 1", SUI: "Layer 1", APT: "Layer 1", TON: "Layer 1", ETC: "Layer 1",
+    THETA: "Layer 1",
+    ARB: "Layer 2", OP: "Layer 2", IMX: "Layer 2",
+    UNI: "DeFi", AAVE: "DeFi", MKR: "DeFi", SNX: "DeFi", CRV: "DeFi", LDO: "DeFi",
+    INJ: "DeFi",
+    FET: "AI", RENDER: "AI", TAO: "AI",
+    DOGE: "Meme", SHIB: "Meme", PEPE: "Meme", WIF: "Meme", BONK: "Meme", FLOKI: "Meme",
+    SAND: "Gaming", MANA: "Gaming", AXS: "Gaming", GALA: "Gaming",
+    LINK: "Infrastructure", FIL: "Infrastructure",
+    XLM: "Payments",
+    XMR: "Privacy", ZEC: "Privacy", DASH: "Privacy",
+};
+
+export function sectorOfBase(baseAsset: string): string {
+    return SECTOR_BY_BASE[baseAsset.toUpperCase()] ?? "Other";
+}
+
 export function getCurrencySymbol(currency: "USD"): string {
     void currency;
     return "$";

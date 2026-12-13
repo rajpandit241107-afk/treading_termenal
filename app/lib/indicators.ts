@@ -1,4 +1,5 @@
 import type { HistogramData, LineData, Time } from "lightweight-charts";
+import { aggregateUtcBucketCandles } from "./markets";
 import type { OHLCVCandle, Timeframe } from "./markets";
 
 export type { OHLCVCandle, Timeframe };
@@ -8,9 +9,16 @@ export interface IndicatorToggles {
     ema50: boolean;
     ema200: boolean;
     sma20: boolean;
+    wma20: boolean;
     rsi14: boolean;
     atr14: boolean;
     macd: boolean;
+    stochastic14: boolean;
+    adx14: boolean;
+    cci20: boolean;
+    williams14: boolean;
+    obv: boolean;
+    pivots: boolean;
     bollingerBands: boolean;
     vwap: boolean;
 }
@@ -20,11 +28,41 @@ export const DEFAULT_INDICATORS: IndicatorToggles = {
     ema50: false,
     ema200: false,
     sma20: false,
+    wma20: false,
     rsi14: false,
     atr14: false,
     macd: false,
+    stochastic14: false,
+    adx14: false,
+    cci20: false,
+    williams14: false,
+    obv: false,
+    pivots: false,
     bollingerBands: false,
     vwap: false,
+};
+
+/** User-adjustable periods for parameterized indicators (UI steppers). */
+export interface IndicatorPeriods {
+    rsi: number;
+    atr: number;
+    stoch: number;
+    adx: number;
+    cci: number;
+    williams: number;
+    bbPeriod: number;
+    bbMult: number;
+}
+
+export const DEFAULT_INDICATOR_PERIODS: IndicatorPeriods = {
+    rsi: 14,
+    atr: 14,
+    stoch: 14,
+    adx: 14,
+    cci: 20,
+    williams: 14,
+    bbPeriod: 20,
+    bbMult: 2,
 };
 
 export interface PriceLineItem {
@@ -40,6 +78,15 @@ export interface PriceLineItem {
 
 export type SMCSignalType = "LONG" | "SHORT" | "NO_TRADE";
 
+export interface OrderBlockZone {
+    kind: "bullish" | "bearish";
+    top: number;
+    bottom: number;
+    /** Candle index in the loaded series (chart logical coordinate). */
+    index: number;
+    mitigated: boolean;
+}
+
 export interface SMCAnalysis {
     signal: SMCSignalType;
     structure: "bullish" | "bearish" | "ranging";
@@ -49,6 +96,8 @@ export interface SMCAnalysis {
     smcLines: PriceLineItem[];
     preferredSl: number | null;
     preferredTp: number | null;
+    orderBlocks: OrderBlockZone[];
+    breakType: "BOS" | "CHoCH" | "none";
 }
 
 export interface ChartMetrics {
@@ -62,6 +111,10 @@ export interface ChartMetrics {
     liquidityLines: PriceLineItem[];
     smc: SMCAnalysis;
     candleCount: number;
+    macdHist: number | null;
+    bbPctB: number | null;
+    volumeRatio: number | null;
+    pivots: { label: string; price: number }[];
 }
 
 export interface PredictionLevelDetail {
@@ -84,6 +137,10 @@ export interface PredictionSummary {
     tp2: PredictionLevelDetail;
     sl1: PredictionLevelDetail;
     sl2: PredictionLevelDetail;
+    entryZoneLow: number;
+    entryZoneHigh: number;
+    /** Reward-to-risk to TP2 (entry-zone mid vs SL1). Valid setups require >= 2. */
+    riskReward: number;
 }
 
 export interface BollingerOutput {
@@ -394,6 +451,200 @@ export function calculateMACD(
         signal: signalLine,
         histogram,
     };
+}
+
+export function calculateWMA(
+    candles: OHLCVCandle[],
+    period: number
+): LineData<Time>[] {
+    if (candles.length < period || period <= 0) return [];
+    const denom = (period * (period + 1)) / 2;
+    const out: LineData<Time>[] = [];
+    for (let i = period - 1; i < candles.length; i++) {
+        let sum = 0;
+        for (let j = 0; j < period; j++) {
+            sum += candles[i - period + 1 + j].close * (j + 1);
+        }
+        out.push({ time: candles[i].time, value: sum / denom });
+    }
+    return out;
+}
+
+export interface StochasticOutput {
+    k: LineData<Time>[];
+    d: LineData<Time>[];
+}
+
+export function calculateStochastic(
+    candles: OHLCVCandle[],
+    kPeriod = 14,
+    smooth = 3
+): StochasticOutput {
+    if (candles.length < kPeriod || kPeriod <= 0) return { k: [], d: [] };
+    const raw: number[] = new Array(candles.length).fill(Number.NaN);
+    for (let i = kPeriod - 1; i < candles.length; i++) {
+        let hh = -Infinity;
+        let ll = Infinity;
+        for (let j = i - kPeriod + 1; j <= i; j++) {
+            hh = Math.max(hh, candles[j].high);
+            ll = Math.min(ll, candles[j].low);
+        }
+        raw[i] = hh === ll ? 50 : ((candles[i].close - ll) / (hh - ll)) * 100;
+    }
+    const k: LineData<Time>[] = [];
+    const d: LineData<Time>[] = [];
+    for (let i = kPeriod - 1; i < candles.length; i++) {
+        let sum = 0;
+        let n = 0;
+        for (let j = Math.max(kPeriod - 1, i - smooth + 1); j <= i; j++) {
+            sum += raw[j];
+            n++;
+        }
+        const kv = sum / n;
+        k.push({ time: candles[i].time, value: kv });
+        if (i >= kPeriod - 1 + smooth - 1) {
+            const dvals = k.slice(-smooth);
+            const dv = dvals.reduce((s, p) => s + p.value, 0) / dvals.length;
+            d.push({ time: candles[i].time, value: dv });
+        }
+    }
+    return { k, d };
+}
+
+export function calculateADX(
+    candles: OHLCVCandle[],
+    period = 14
+): LineData<Time>[] {
+    if (candles.length <= period * 2 || period <= 0) return [];
+    const trs: number[] = [];
+    const plusDM: number[] = [];
+    const minusDM: number[] = [];
+    for (let i = 1; i < candles.length; i++) {
+        const c = candles[i];
+        const prev = candles[i - 1];
+        const up = c.high - prev.high;
+        const down = prev.low - c.low;
+        trs.push(
+            Math.max(
+                c.high - c.low,
+                Math.abs(c.high - prev.close),
+                Math.abs(c.low - prev.close)
+            )
+        );
+        plusDM.push(up > down && up > 0 ? up : 0);
+        minusDM.push(down > up && down > 0 ? down : 0);
+    }
+    // Wilder smoothing
+    const smooth = (arr: number[]): number[] => {
+        const out: number[] = [];
+        let acc = 0;
+        for (let i = 0; i < arr.length; i++) {
+            if (i < period) acc += arr[i];
+            else acc = acc - acc / period + arr[i];
+            if (i >= period - 1) out.push(acc);
+        }
+        return out;
+    };
+    const sTR = smooth(trs);
+    const sPlus = smooth(plusDM);
+    const sMinus = smooth(minusDM);
+    const dx: number[] = [];
+    for (let i = 0; i < sTR.length; i++) {
+        if (sTR[i] === 0) {
+            dx.push(0);
+            continue;
+        }
+        const plusDI = (sPlus[i] / sTR[i]) * 100;
+        const minusDI = (sMinus[i] / sTR[i]) * 100;
+        const denom = plusDI + minusDI;
+        dx.push(denom === 0 ? 0 : (Math.abs(plusDI - minusDI) / denom) * 100);
+    }
+    const adx = smooth(dx).map((v) => v / period);
+    const offset = period - 1 + period; // first ADX aligns after 2*period-1 bars
+    const out: LineData<Time>[] = [];
+    for (let i = 0; i < adx.length; i++) {
+        const idx = offset + i;
+        if (idx < candles.length) out.push({ time: candles[idx].time, value: adx[i] });
+    }
+    return out;
+}
+
+export function calculateCCI(
+    candles: OHLCVCandle[],
+    period = 20
+): LineData<Time>[] {
+    if (candles.length < period || period <= 0) return [];
+    const tp = candles.map((c) => (c.high + c.low + c.close) / 3);
+    const out: LineData<Time>[] = [];
+    for (let i = period - 1; i < candles.length; i++) {
+        let sum = 0;
+        for (let j = i - period + 1; j <= i; j++) sum += tp[j];
+        const sma = sum / period;
+        let md = 0;
+        for (let j = i - period + 1; j <= i; j++) md += Math.abs(tp[j] - sma);
+        md /= period;
+        out.push({
+            time: candles[i].time,
+            value: md === 0 ? 0 : (tp[i] - sma) / (0.015 * md),
+        });
+    }
+    return out;
+}
+
+export function calculateWilliamsR(
+    candles: OHLCVCandle[],
+    period = 14
+): LineData<Time>[] {
+    if (candles.length < period || period <= 0) return [];
+    const out: LineData<Time>[] = [];
+    for (let i = period - 1; i < candles.length; i++) {
+        let hh = -Infinity;
+        let ll = Infinity;
+        for (let j = i - period + 1; j <= i; j++) {
+            hh = Math.max(hh, candles[j].high);
+            ll = Math.min(ll, candles[j].low);
+        }
+        out.push({
+            time: candles[i].time,
+            value: hh === ll ? -50 : ((hh - candles[i].close) / (hh - ll)) * -100,
+        });
+    }
+    return out;
+}
+
+export function calculateOBV(candles: OHLCVCandle[]): LineData<Time>[] {
+    const out: LineData<Time>[] = [];
+    let obv = 0;
+    for (let i = 0; i < candles.length; i++) {
+        if (i > 0) {
+            if (candles[i].close > candles[i - 1].close) obv += candles[i].volume;
+            else if (candles[i].close < candles[i - 1].close) obv -= candles[i].volume;
+        }
+        out.push({ time: candles[i].time, value: obv });
+    }
+    return out;
+}
+
+/** Classic daily pivot points from the previous completed UTC day bucket. */
+export function calculatePivots(
+    candles: OHLCVCandle[]
+): { label: string; price: number }[] {
+    const days = aggregateUtcBucketCandles(candles, 86400, 0);
+    if (days.length < 1) return [];
+    const prev = days.length >= 2 ? days[days.length - 2] : days[days.length - 1];
+    const pp = (prev.high + prev.low + prev.close) / 3;
+    const range = prev.high - prev.low;
+    const ref = prev.close;
+    const levels = [
+        { label: "R2", price: pp + range },
+        { label: "R1", price: 2 * pp - prev.low },
+        { label: "PP", price: pp },
+        { label: "S1", price: 2 * pp - prev.high },
+        { label: "S2", price: pp - range },
+    ];
+    return levels
+        .filter((l) => Number.isFinite(l.price) && l.price > 0)
+        .map((l) => ({ label: l.label, price: roundToPricePrecision(l.price, ref) }));
 }
 
 function clusterLevels(levels: number[], tolerancePct = 0.004): number[] {
@@ -782,6 +1033,70 @@ export function calculatePredictionLevels(
     const sl2Score = Math.min(sl1Score - 6, scoreForTarget(sl2, false, sl2Aligned));
 
     const smc = metrics.smc;
+    const isLong = smc.signal === "LONG";
+    const isShort = smc.signal === "SHORT";
+
+    // Entry zone: the near unmitigated Order Block on the signal side,
+    // otherwise a tight ±0.25 ATR band around the current price.
+    const obZone = smc.orderBlocks.find(
+        (z) =>
+            !z.mitigated &&
+            ((isLong && z.kind === "bullish") || (isShort && z.kind === "bearish"))
+    );
+    const nearOb = Boolean(
+        obZone &&
+            Math.abs(currentPrice - (isLong ? obZone.top : obZone.bottom)) <= unitAtr * 1.8
+    );
+    const entryZoneHigh = roundToPricePrecision(
+        nearOb && obZone ? obZone.top : currentPrice + unitAtr * 0.25,
+        currentPrice
+    );
+    const entryZoneLow = roundToPricePrecision(
+        nearOb && obZone ? obZone.bottom : currentPrice - unitAtr * 0.25,
+        currentPrice
+    );
+    const entryMid = (entryZoneLow + entryZoneHigh) / 2;
+    const riskToSl1 = Math.abs(entryMid - sl1);
+    const riskReward = riskToSl1 > 0 ? Math.abs(tp2 - entryMid) / riskToSl1 : 0;
+
+    // Strict gate: SMC signal alone is not enough — MACD, volume, RSI,
+    // Bollinger position, and RR to TP2 must all confirm, else NO TRADE.
+    const failReasons: string[] = [];
+    if (smc.signal === "NO_TRADE") {
+        failReasons.push(smc.noTradeReason ?? "No valid SMC setup");
+    }
+    const dirLong = isLong || (smc.signal === "NO_TRADE" && bias === "Bullish");
+    if (metrics.macdHist != null) {
+        if (dirLong && metrics.macdHist < 0)
+            failReasons.push("MACD histogram conflicts (bearish momentum)");
+        if (!dirLong && metrics.macdHist > 0)
+            failReasons.push("MACD histogram conflicts (bullish momentum)");
+    }
+    if (metrics.volumeRatio != null && metrics.volumeRatio < 0.8) {
+        failReasons.push(
+            `Weak volume confirmation (ratio ${metrics.volumeRatio.toFixed(2)}x)`
+        );
+    }
+    if (metrics.rsi14 !== null) {
+        if (dirLong && metrics.rsi14 > 75)
+            failReasons.push(`RSI overbought (${metrics.rsi14.toFixed(0)}) — chasing risk`);
+        if (!dirLong && metrics.rsi14 < 25)
+            failReasons.push(`RSI oversold (${metrics.rsi14.toFixed(0)}) — chasing risk`);
+    }
+    if (metrics.bbPctB != null) {
+        const midRange = metrics.bbPctB > 0.35 && metrics.bbPctB < 0.65;
+        const hasSweep = dirLong
+            ? smc.sweep === "bullish_sweep"
+            : smc.sweep === "bearish_sweep";
+        if (midRange && !hasSweep)
+            failReasons.push("Price mid-range in Bollinger Bands — no edge");
+    }
+    if (riskReward < 2) {
+        failReasons.push(
+            `Poor risk-to-reward to TP2 (1:${riskReward.toFixed(2)}, need 1:2)`
+        );
+    }
+    const validSetup = smc.signal !== "NO_TRADE" && failReasons.length === 0;
 
     const summary: PredictionSummary = {
         basePrice: currentPrice,
@@ -789,8 +1104,8 @@ export function calculatePredictionLevels(
         volatility: roundToPricePrecision(unitAtr, currentPrice),
         usedAtr,
         bias,
-        smcSignal: smc.signal,
-        noTradeReason: smc.noTradeReason,
+        smcSignal: validSetup ? smc.signal : "NO_TRADE",
+        noTradeReason: validSetup ? null : failReasons.join("; "),
         confluenceLabel:
             smc.confluence.length > 0
                 ? smc.confluence.join(" · ")
@@ -819,13 +1134,34 @@ export function calculatePredictionLevels(
             score: clampScore(sl2Score),
             structuralAligned: sl2Aligned,
         },
+        entryZoneLow,
+        entryZoneHigh,
+        riskReward: Number(riskReward.toFixed(2)),
     };
 
-    if (smc.signal === "NO_TRADE") {
+    if (!validSetup) {
         return { summary, lines: [] };
     }
 
     const lines: PriceLineItem[] = [
+        {
+            id: "pred-entry-high",
+            label: "Entry Zone High",
+            price: entryZoneHigh,
+            color: "#38bdf8",
+            lineStyle: "dashed",
+            lineWidth: 2,
+            kind: "prediction",
+        },
+        {
+            id: "pred-entry-low",
+            label: "Entry Zone Low",
+            price: entryZoneLow,
+            color: "#38bdf8",
+            lineStyle: "dashed",
+            lineWidth: 2,
+            kind: "prediction",
+        },
         {
             id: "pred-tp2",
             label: `TP2 · ${summary.tp2.score}/100`,
@@ -881,6 +1217,8 @@ export function analyzeSMC(
         smcLines: [],
         preferredSl: null,
         preferredTp: null,
+        orderBlocks: [],
+        breakType: "none",
     };
 
     if (candles.length < 30 || !Number.isFinite(currentPrice) || currentPrice <= 0) {
@@ -891,8 +1229,8 @@ export function analyzeSMC(
     const lookback = candles.slice(-120);
 
     // 1. Detect Order Blocks (OB) from displacement moves
-    let bullOb: { low: number; high: number } | null = null;
-    let bearOb: { low: number; high: number } | null = null;
+    let bullOb: { low: number; high: number; idx: number } | null = null;
+    let bearOb: { low: number; high: number; idx: number } | null = null;
 
     for (let i = lookback.length - 3; i >= 2; i--) {
         const c = lookback[i];
@@ -905,7 +1243,7 @@ export function analyzeSMC(
             next1.close > c.high &&
             next2.close - c.close > atr * 0.85
         ) {
-            bullOb = { low: c.low, high: c.high };
+            bullOb = { low: c.low, high: c.high, idx: i };
         }
         if (
             !bearOb &&
@@ -913,7 +1251,7 @@ export function analyzeSMC(
             next1.close < c.low &&
             c.close - next2.close > atr * 0.85
         ) {
-            bearOb = { low: c.low, high: c.high };
+            bearOb = { low: c.low, high: c.high, idx: i };
         }
         if (bullOb && bearOb) break;
     }
@@ -969,6 +1307,62 @@ export function analyzeSMC(
         structure = "bearish";
     }
 
+    // 4b. BOS / CHoCH: latest close breaking the prior 25-bar swing.
+    // A break with the current structure is continuation (BOS); a break
+    // against the prior-half trend is a character flip (CHoCH).
+    let breakType: SMCAnalysis["breakType"] = "none";
+    let breakDir: "bullish" | "bearish" | null = null;
+    {
+        const swingWindow = lookback.slice(-25, -1);
+        const swingHigh = Math.max(...swingWindow.map((c) => c.high));
+        const swingLow = Math.min(...swingWindow.map((c) => c.low));
+        const priorWindow = lookback.slice(-90, -30);
+        const priorAvg =
+            priorWindow.reduce((s, c) => s + c.close, 0) / Math.max(1, priorWindow.length);
+        const priorDir: "bullish" | "bearish" | "ranging" =
+            currentPrice > priorAvg + atr * 0.4
+                ? "bullish"
+                : currentPrice < priorAvg - atr * 0.4
+                  ? "bearish"
+                  : "ranging";
+        if (currentPrice > swingHigh) breakDir = "bullish";
+        else if (currentPrice < swingLow) breakDir = "bearish";
+        if (breakDir) {
+            breakType =
+                breakDir === structure || priorDir === "ranging" || priorDir === breakDir
+                    ? "BOS"
+                    : "CHoCH";
+        }
+    }
+
+    // Order Block zones (mitigated = a later close went through the zone).
+    const idxOffset = candles.length - lookback.length;
+    const orderBlocks: OrderBlockZone[] = [];
+    if (bullOb) {
+        const mitigated = lookback
+            .slice(bullOb.idx + 1)
+            .some((c) => c.close < bullOb!.low);
+        orderBlocks.push({
+            kind: "bullish",
+            top: bullOb.high,
+            bottom: bullOb.low,
+            index: idxOffset + bullOb.idx,
+            mitigated,
+        });
+    }
+    if (bearOb) {
+        const mitigated = lookback
+            .slice(bearOb.idx + 1)
+            .some((c) => c.close > bearOb!.high);
+        orderBlocks.push({
+            kind: "bearish",
+            top: bearOb.high,
+            bottom: bearOb.low,
+            index: idxOffset + bearOb.idx,
+            mitigated,
+        });
+    }
+
     // 5. Build SMC chart lines (OB & FVG)
     const smcLines: PriceLineItem[] = [];
     if (bullOb) {
@@ -1018,9 +1412,13 @@ export function analyzeSMC(
 
     // 6. High-conviction signal gate (no forced trades!)
     const nearBullOb =
-        bullOb !== null && Math.abs(currentPrice - bullOb.high) <= atr * 1.8;
+        bullOb !== null &&
+        !orderBlocks.find((z) => z.kind === "bullish")?.mitigated &&
+        Math.abs(currentPrice - bullOb.high) <= atr * 1.8;
     const nearBearOb =
-        bearOb !== null && Math.abs(currentPrice - bearOb.low) <= atr * 1.8;
+        bearOb !== null &&
+        !orderBlocks.find((z) => z.kind === "bearish")?.mitigated &&
+        Math.abs(currentPrice - bearOb.low) <= atr * 1.8;
     const nearBullFvg =
         bullFvg !== null && Math.abs(currentPrice - bullFvg.top) <= atr * 1.5;
     const nearBearFvg =
@@ -1031,12 +1429,16 @@ export function analyzeSMC(
     if (sweep === "bullish_sweep") bullConfluence.push("SSL Sweep");
     if (nearBullOb) bullConfluence.push("Bullish OB");
     if (nearBullFvg) bullConfluence.push("Bullish FVG");
+    if (breakDir === "bullish")
+        bullConfluence.push(breakType === "CHoCH" ? "CHoCH (Bullish Flip)" : "BOS (Bullish Break)");
 
     const bearConfluence: string[] = [];
     if (structure === "bearish") bearConfluence.push("Bearish Structure");
     if (sweep === "bearish_sweep") bearConfluence.push("BSL Sweep");
     if (nearBearOb) bearConfluence.push("Bearish OB");
     if (nearBearFvg) bearConfluence.push("Bearish FVG");
+    if (breakDir === "bearish")
+        bearConfluence.push(breakType === "CHoCH" ? "CHoCH (Bearish Flip)" : "BOS (Bearish Break)");
 
     if (bullConfluence.length >= 2 && bullConfluence.length > bearConfluence.length) {
         return {
@@ -1048,6 +1450,8 @@ export function analyzeSMC(
             smcLines,
             preferredSl: bullOb?.low ?? supports[0] ?? null,
             preferredTp: resistances[0] ?? bearOb?.low ?? null,
+            orderBlocks,
+            breakType,
         };
     }
 
@@ -1061,6 +1465,8 @@ export function analyzeSMC(
             smcLines,
             preferredSl: bearOb?.high ?? resistances[0] ?? null,
             preferredTp: supports[0] ?? bullOb?.high ?? null,
+            orderBlocks,
+            breakType,
         };
     }
 
@@ -1074,6 +1480,8 @@ export function analyzeSMC(
         smcLines,
         preferredSl: null,
         preferredTp: null,
+        orderBlocks,
+        breakType,
     };
 }
 
@@ -1100,6 +1508,29 @@ export function buildChartMetrics(candles: OHLCVCandle[]): ChartMetrics | null {
     const liquidityLines = detectLiquidityLevels(candles, last.close);
     const smc = analyzeSMC(candles, last.close, atr14);
 
+    const macdOut = calculateMACD(candles, 12, 26, 9);
+    const macdHist =
+        macdOut.histogram.length > 0
+            ? macdOut.histogram[macdOut.histogram.length - 1].value
+            : null;
+
+    const bb = calculateBollingerBands(candles, 20, 2);
+    let bbPctB: number | null = null;
+    if (bb.upper.length > 0 && bb.lower.length > 0) {
+        const up = bb.upper[bb.upper.length - 1].value;
+        const lo = bb.lower[bb.lower.length - 1].value;
+        bbPctB = up > lo ? (last.close - lo) / (up - lo) : null;
+    }
+
+    const volSlice20 = candles.slice(-23, -3);
+    const volSlice3 = candles.slice(-3);
+    const avgVol = (arr: OHLCVCandle[]) =>
+        arr.length > 0
+            ? arr.reduce((s, c) => s + (c.volume > 0 ? c.volume : 0), 0) / arr.length
+            : 0;
+    const rawVolRatio = avgVol(volSlice20) > 0 ? avgVol(volSlice3) / avgVol(volSlice20) : 1;
+    const volumeRatio = Math.max(0.6, Math.min(2.4, rawVolRatio));
+
     return {
         price: last.close,
         atr14,
@@ -1111,6 +1542,10 @@ export function buildChartMetrics(candles: OHLCVCandle[]): ChartMetrics | null {
         liquidityLines,
         smc,
         candleCount: candles.length,
+        macdHist,
+        bbPctB,
+        volumeRatio,
+        pivots: calculatePivots(candles),
     };
 }
 
