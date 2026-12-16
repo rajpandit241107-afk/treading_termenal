@@ -265,10 +265,17 @@ export function calculateBollingerBands(
 function getVwapSessionKey(timeSec: number, timeframe: Timeframe): string {
     const d = new Date(timeSec * 1000);
     const year = d.getUTCFullYear();
-    if (timeframe === "1w" || timeframe === "2w") {
+    if (
+        timeframe === "1w" ||
+        timeframe === "2w" ||
+        timeframe === "1M" ||
+        timeframe === "3M" ||
+        timeframe === "6M" ||
+        timeframe === "1Y"
+    ) {
         return `${year}`;
     }
-    if (timeframe === "1d") {
+    if (timeframe === "1d" || timeframe === "3d") {
         return `${year}-${d.getUTCMonth()}`;
     }
     return `${year}-${d.getUTCMonth()}-${d.getUTCDate()}`;
@@ -855,17 +862,31 @@ export function detectLiquidityLevels(
 }
 
 const FALLBACK_VOL_PCT_BY_TF: Record<Timeframe, number> = {
+    "1s": 0.0009,
+    "5s": 0.0018,
+    "15s": 0.0028,
+    "30s": 0.0035,
     "1m": 0.0025,
+    "3m": 0.0038,
     "5m": 0.0045,
     "15m": 0.0075,
     "30m": 0.01,
+    "45m": 0.0115,
     "1h": 0.013,
     "2h": 0.018,
     "3h": 0.021,
     "4h": 0.024,
+    "6h": 0.029,
+    "8h": 0.033,
+    "12h": 0.037,
     "1d": 0.042,
+    "3d": 0.06,
     "1w": 0.08,
     "2w": 0.115,
+    "1M": 0.14,
+    "3M": 0.22,
+    "6M": 0.32,
+    "1Y": 0.45,
 };
 
 function clampScore(value: number): number {
@@ -1702,5 +1723,216 @@ export function computeMomentumAnalysis(
         volumeRatio: Number(volumeRatio.toFixed(2)),
         metrics,
         prediction,
+    };
+}
+
+export interface AiPredictionResult {
+    timeframe: Timeframe;
+    analysisTimeframe: Timeframe;
+    barsUsed: number;
+    direction: "long" | "short";
+    guidance: "BUY" | "SELL" | "NO_TRADE";
+    /** 0-100 conviction score. */
+    score: number;
+    entry: number;
+    tp: number;
+    sl: number;
+    tp1: number;
+    tp2: number;
+    sl1: number;
+    sl2: number;
+    riskReward: number;
+    /** Similar setups found in the last 1 year of historical candles. */
+    similar: number;
+    movedUp: number;
+    movedDown: number;
+    neutral: number;
+    /** % of similar setups that moved in the predicted direction. */
+    winRate: number;
+    factors: string[];
+    confluence: string[];
+    noTradeReason: string | null;
+}
+
+const TF_SECONDS: Record<Timeframe, number> = {
+    "1s": 1, "5s": 5, "15s": 15, "30s": 30, "1m": 60, "3m": 180, "5m": 300,
+    "15m": 900, "30m": 1800, "45m": 2700, "1h": 3600, "2h": 7200, "3h": 10800,
+    "4h": 14400, "6h": 21600, "8h": 28800, "12h": 43200, "1d": 86400,
+    "3d": 259200, "1w": 604800, "2w": 1209600, "1M": 2592000, "3M": 7776000,
+    "6M": 15552000, "1Y": 31536000,
+};
+
+/**
+ * Multi-factor setup match over ~1 year of candles: fingerprint each bar by
+ * trend (EMA20/50), RSI bucket, MACD sign, structure, volume, liquidity
+ * sweep, nearby Order Block and Bollinger %B; bars matching >=7/9 factors
+ * are "similar setups". Outcome = first touch of ±2*ATR within the horizon
+ * (else forward-close direction).
+ */
+export function computeAiPrediction(
+    candles: OHLCVCandle[],
+    timeframe: Timeframe,
+    analysisTimeframe: Timeframe
+): AiPredictionResult | null {
+    const n = candles.length;
+    if (n < 200) return null;
+    const metrics = buildChartMetrics(candles);
+    if (!metrics) return null;
+    const pred = calculatePredictionLevels(metrics, analysisTimeframe).summary;
+
+    const toArr = (data: { value: number }[]): number[] => {
+        const out = new Array<number>(n).fill(Number.NaN);
+        const off = n - data.length;
+        data.forEach((d, i) => { out[off + i] = d.value; });
+        return out;
+    };
+    const ema20 = toArr(calculateEMA(candles, 20));
+    const ema50 = toArr(calculateEMA(candles, 50));
+    const rsi = toArr(calculateRSI(candles, 14));
+    const atr = toArr(calculateATR(candles, 14));
+    const macdHist = new Array<number>(n).fill(0);
+    const idxByTime = new Map<number, number>(candles.map((c, i) => [Number(c.time), i]));
+    for (const p of calculateMACD(candles, 12, 26, 9).histogram) {
+        const i = idxByTime.get(Number(p.time));
+        if (i !== undefined) macdHist[i] = p.value;
+    }
+    // Volume ratio (avg last 3 / avg prior 20) via prefix sums.
+    const volPre = new Array<number>(n + 1).fill(0);
+    const clPre = new Array<number>(n + 1).fill(0);
+    const cl2Pre = new Array<number>(n + 1).fill(0);
+    for (let i = 0; i < n; i++) {
+        volPre[i + 1] = volPre[i] + Math.max(0, candles[i].volume);
+        clPre[i + 1] = clPre[i] + candles[i].close;
+        cl2Pre[i + 1] = cl2Pre[i] + candles[i].close * candles[i].close;
+    }
+    const volRatioAt = (i: number): number => {
+        const a3 = (volPre[i + 1] - volPre[Math.max(0, i - 2)]) / 3;
+        const a20 = (volPre[Math.max(0, i - 2)] - volPre[Math.max(0, i - 22)]) / 20;
+        return a20 > 0 ? a3 / a20 : 1;
+    };
+    const bbPctBAt = (i: number): number => {
+        if (i < 19) return 0.5;
+        const len = 20, s = clPre[i + 1] - clPre[i + 1 - len];
+        const mean = s / len;
+        const variance = Math.max(0, (cl2Pre[i + 1] - cl2Pre[i + 1 - len]) / len - mean * mean);
+        const sd = Math.sqrt(variance);
+        return sd > 0 ? (candles[i].close - (mean - 2 * sd)) / (4 * sd) : 0.5;
+    };
+    const obDirAt = (i: number): number => {
+        const a = atr[i] && atr[i] > 0 ? atr[i] : candles[i].close * 0.01;
+        for (let k = Math.max(2, i - 3); k <= i && k + 2 <= i; k++) {
+            const c = candles[k], d1 = candles[k + 1], d2 = candles[k + 2];
+            if (c.close < c.open && d1.close > c.high && d2.close - c.close > 0.85 * a && Math.abs(candles[i].close - c.high) <= 1.8 * a) return 1;
+            if (c.close > c.open && d1.close < c.low && c.close - d2.close > 0.85 * a && Math.abs(candles[i].close - c.low) <= 1.8 * a) return -1;
+        }
+        return 0;
+    };
+    const fingerprint = (i: number): number[] => {
+        const c = candles[i];
+        const a = atr[i] && atr[i] > 0 ? atr[i] : c.close * 0.01;
+        let priorHigh = -Infinity, priorLow = Infinity;
+        for (let j = Math.max(0, i - 20); j < i; j++) {
+            priorHigh = Math.max(priorHigh, candles[j].high);
+            priorLow = Math.min(priorLow, candles[j].low);
+        }
+        const sweep = c.low < priorLow && c.close > priorLow ? 1 : c.high > priorHigh && c.close < priorHigh ? -1 : 0;
+        const structDelta = i >= 20 ? c.close - candles[i - 20].close : 0;
+        const r = rsi[i];
+        const pctB = bbPctBAt(i);
+        return [
+            c.close >= (ema20[i] || c.close) ? 1 : 0,
+            (ema20[i] || 0) >= (ema50[i] || 0) ? 1 : 0,
+            Number.isNaN(r) ? 2 : r < 30 ? 0 : r < 45 ? 1 : r <= 55 ? 2 : r <= 70 ? 3 : 4,
+            macdHist[i] >= 0 ? 1 : 0,
+            structDelta > 0.5 * a ? 1 : structDelta < -0.5 * a ? -1 : 0,
+            volRatioAt(i) >= 0.8 ? 1 : 0,
+            sweep,
+            obDirAt(i),
+            pctB < 0.2 ? 0 : pctB > 0.8 ? 2 : 1,
+        ];
+    };
+
+    const tfSec = TF_SECONDS[analysisTimeframe] || 3600;
+    const horizon = Math.max(8, Math.min(48, Math.round((7 * 86400) / tfSec)));
+    const stride = Math.max(1, Math.floor(horizon / 6));
+    const cur = fingerprint(n - 1);
+    let similar = 0, movedUp = 0, movedDown = 0, neutral = 0;
+    for (let i = 60; i + horizon < n; i += stride) {
+        const fp = fingerprint(i);
+        let matches = 0;
+        for (let k = 0; k < 9; k++) if (fp[k] === cur[k]) matches++;
+        if (matches < 7) continue;
+        similar++;
+        const e = candles[i].close;
+        const a = atr[i] && atr[i] > 0 ? atr[i] : e * 0.01;
+        let outcome = 0;
+        for (let j = i + 1; j <= i + horizon; j++) {
+            const hitUp = candles[j].high >= e + 2 * a;
+            const hitDn = candles[j].low <= e - 2 * a;
+            if (hitUp && !hitDn) { outcome = 1; break; }
+            if (hitDn && !hitUp) { outcome = -1; break; }
+            if (hitUp && hitDn) { outcome = candles[j].close >= e ? 1 : -1; break; }
+        }
+        if (outcome === 0) {
+            const fwd = candles[i + horizon].close - e;
+            outcome = fwd > 0.25 * a ? 1 : fwd < -0.25 * a ? -1 : 0;
+        }
+        if (outcome > 0) movedUp++; else if (outcome < 0) movedDown++; else neutral++;
+    }
+
+    const direction: "long" | "short" =
+        pred.smcSignal === "SHORT" ? "short"
+        : pred.smcSignal === "LONG" ? "long"
+        : pred.bias === "Bullish" ? "long" : "short";
+    const favorable = direction === "long" ? movedUp : movedDown;
+    const winRate = similar > 0 ? Math.round((favorable / similar) * 100) : 0;
+    // Shrink small samples toward 50% so a 2/2 history never scores 100.
+    const shrunk = ((favorable + 5) / (similar + 10)) * 100;
+    const score = Math.max(0, Math.min(100, Math.round(0.65 * shrunk + 0.35 * pred.tp1.score)));
+    const reasons: string[] = [];
+    if (pred.smcSignal === "NO_TRADE") reasons.push(pred.noTradeReason ?? "No valid SMC setup");
+    if (similar < 8) reasons.push(`Only ${similar} similar setups in 1Y (need >= 8)`);
+    if (shrunk < 55) reasons.push(`Historical win rate ${winRate}% too low (need >= 55%)`);
+    if (pred.riskReward < 1.8) reasons.push(`Risk:reward 1:${pred.riskReward.toFixed(2)} too low (need >= 1:1.8)`);
+    if (score < 60) reasons.push(`Score ${score}/100 below 60 threshold`);
+    const guidance: AiPredictionResult["guidance"] =
+        reasons.length === 0 ? (direction === "long" ? "BUY" : "SELL") : "NO_TRADE";
+
+    const last = candles[n - 1];
+    const rci = rsi[n - 1];
+    const factors = [
+        `Price ${last.close >= (ema20[n - 1] || last.close) ? "above" : "below"} EMA20`,
+        `EMA20 ${ema20[n - 1] >= ema50[n - 1] ? "≥" : "<"} EMA50`,
+        `RSI ${Number.isNaN(rci) ? "—" : rci.toFixed(0)}`,
+        `MACD histogram ${macdHist[n - 1] >= 0 ? "positive" : "negative"}`,
+        `Volume ratio ${volRatioAt(n - 1).toFixed(2)}×`,
+        `Bollinger %B ${bbPctBAt(n - 1).toFixed(2)}`,
+        cur[6] === 1 ? "SSL liquidity sweep" : cur[6] === -1 ? "BSL liquidity sweep" : "No liquidity sweep",
+        cur[7] === 1 ? "Bullish Order Block nearby" : cur[7] === -1 ? "Bearish Order Block nearby" : "No nearby Order Block",
+    ];
+
+    return {
+        timeframe,
+        analysisTimeframe,
+        barsUsed: n,
+        direction,
+        guidance,
+        score,
+        entry: Number(((pred.entryZoneLow + pred.entryZoneHigh) / 2).toFixed(8)),
+        tp: pred.tp2.price,
+        sl: pred.sl1.price,
+        tp1: pred.tp1.price,
+        tp2: pred.tp2.price,
+        sl1: pred.sl1.price,
+        sl2: pred.sl2.price,
+        riskReward: pred.riskReward,
+        similar,
+        movedUp,
+        movedDown,
+        neutral,
+        winRate,
+        factors,
+        confluence: pred.confluenceLabel ? pred.confluenceLabel.split(" · ") : [],
+        noTradeReason: guidance === "NO_TRADE" ? reasons.join("; ") : pred.noTradeReason,
     };
 }

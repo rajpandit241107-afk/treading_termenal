@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import type { Time } from "lightweight-charts";
-import { computeMomentumAnalysis } from "../../lib/indicators";
+import { computeAiPrediction, computeMomentumAnalysis } from "../../lib/indicators";
 import {
     CANDIDATE_INSTRUMENTS,
     CATALOG_QUOTE_ASSETS,
@@ -10,7 +10,9 @@ import {
     Timeframe,
     SCREENED_SYMBOLS,
     aggregateBinanceCandles,
+    getBinanceFetchLimit,
     getBinanceStreamInterval,
+    isAggregatedTimeframe,
     instrumentFromSymbol,
     isLeveragedToken,
     sectorOfBase,
@@ -127,15 +129,30 @@ async function fetchBinanceServerCandles(
         const controller = new AbortController();
         const timer = setTimeout(() => controller.abort(), timeoutMs);
         try {
-            const url = `${host}/api/v3/klines?symbol=${encodeURIComponent(
-                symbol
-            )}&interval=${encodeURIComponent(streamInterval)}&limit=${limit}`;
-            const res = await fetch(url, { cache: "no-store", signal: controller.signal });
+            // Paginate backwards with endTime beyond the 1000-candle API cap.
+            const rawAll: unknown[][] = [];
+            let endTime: number | undefined;
+            let failed = false;
+            while (rawAll.length < limit) {
+                const batchLimit = Math.min(1000, limit - rawAll.length);
+                const endParam = endTime !== undefined ? `&endTime=${endTime}` : "";
+                const url = `${host}/api/v3/klines?symbol=${encodeURIComponent(
+                    symbol
+                )}&interval=${encodeURIComponent(streamInterval)}&limit=${batchLimit}${endParam}`;
+                const res = await fetch(url, { cache: "no-store", signal: controller.signal });
+                if (!res.ok) {
+                    failed = true;
+                    break;
+                }
+                const batch = (await res.json()) as unknown[][];
+                if (!Array.isArray(batch) || batch.length === 0) break;
+                rawAll.unshift(...batch);
+                endTime = Number(batch[0][0]) - 1;
+                if (batch.length < batchLimit) break;
+            }
             clearTimeout(timer);
-            if (!res.ok) continue;
-            const raw = (await res.json()) as unknown[][];
-            if (!Array.isArray(raw) || raw.length === 0) continue;
-            const parsed: OHLCVCandle[] = raw.map((k) => ({
+            if (failed || rawAll.length === 0) continue;
+            const parsed: OHLCVCandle[] = rawAll.map((k) => ({
                 time: Math.floor(Number(k[0]) / 1000) as Time,
                 open: parseFloat(String(k[1])),
                 high: parseFloat(String(k[2])),
@@ -160,7 +177,10 @@ async function handleMomentumScanner(timeframe: Timeframe) {
             const inst = instrumentFromSymbol(symbol);
             if (!inst) return null;
             try {
-                const candles = await fetchBinanceServerCandles(symbol, timeframe, 140, 5000);
+                const scanLimit = isAggregatedTimeframe(timeframe)
+                    ? Math.min(getBinanceFetchLimit(timeframe), 1000)
+                    : 140;
+                const candles = await fetchBinanceServerCandles(symbol, timeframe, scanLimit, 5000);
                 if (candles.length < 30) return null;
                 const analysis = computeMomentumAnalysis(candles, timeframe);
                 if (!analysis) return null;
@@ -294,6 +314,31 @@ export async function GET(req: NextRequest) {
 
     if (action === "catalog") return handleCatalog();
     if (action === "scanner") return handleMomentumScanner(timeframe);
+    if (action === "ai") {
+        const symbol = req.nextUrl.searchParams.get("symbol")?.trim().toUpperCase() ?? "";
+        const instrument = symbol ? instrumentFromSymbol(symbol) : null;
+        if (!instrument) {
+            return NextResponse.json({ error: "Missing/unsupported symbol" }, { status: 400 });
+        }
+        // 1 year at the chart timeframe is up to 525k bars (1m); pick the
+        // finest native interval whose 1Y span stays <= ~12k bars so the
+        // paginated fetch stays bounded (~12 Binance requests).
+        const SEC: Partial<Record<Timeframe, number>> = { "1m": 60, "5m": 300, "15m": 900, "30m": 1800, "1h": 3600, "2h": 7200, "4h": 14400, "12h": 43200, "1d": 86400, "1w": 604800, "1M": 2592000 };
+        const ALL_SEC: Record<string, number> = { "1s": 1, "5s": 5, "15s": 15, "30s": 30, "1m": 60, "3m": 180, "5m": 300, "15m": 900, "30m": 1800, "45m": 2700, "1h": 3600, "2h": 7200, "3h": 10800, "4h": 14400, "6h": 21600, "8h": 28800, "12h": 43200, "1d": 86400, "3d": 259200, "1w": 604800, "2w": 1209600, "1M": 2592000, "3M": 7776000, "6M": 15552000, "1Y": 31536000 };
+        const curSec = ALL_SEC[timeframe] ?? 900;
+        const candidates = Object.keys(SEC) as Timeframe[];
+        const analysisTimeframe = candidates.find((c) => (SEC[c] ?? 0) >= curSec && 365 * 86400 / (SEC[c] ?? 1) <= 12000) ?? "1M";
+        const limit = Math.min(12000, Math.max(600, Math.ceil((365 * 86400) / (SEC[analysisTimeframe] ?? 3600))));
+        const candles = await fetchBinanceServerCandles(instrument.symbol, analysisTimeframe, limit, 15000);
+        const result = computeAiPrediction(candles, timeframe, analysisTimeframe);
+        if (!result) {
+            return NextResponse.json({ error: `Insufficient 1Y history for ${instrument.symbol} (${candles.length} bars)` }, { status: 422 });
+        }
+        return NextResponse.json(
+            { symbol: instrument.symbol, ...result },
+            { headers: { "Cache-Control": "no-store, max-age=0" } }
+        );
+    }
 
     const symbol = req.nextUrl.searchParams.get("symbol")?.trim().toUpperCase() ?? "";
     const instrument = symbol ? instrumentFromSymbol(symbol) : null;
@@ -303,7 +348,7 @@ export async function GET(req: NextRequest) {
             { status: 400 }
         );
     }
-    const limit = timeframe === "3h" ? 360 : timeframe === "2w" ? 240 : 200;
+    const limit = getBinanceFetchLimit(timeframe);
     const candles = await fetchBinanceServerCandles(instrument.symbol, timeframe, limit);
     if (candles.length === 0) {
         return NextResponse.json(

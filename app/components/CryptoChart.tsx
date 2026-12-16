@@ -54,6 +54,7 @@ import {
     Timeframe,
     aggregateBinanceCandles,
     getBinanceFetchLimit,
+    isAggregatedTimeframe,
     getBinanceStreamInterval,
     getCurrencySymbol,
 } from "../lib/markets";
@@ -116,22 +117,37 @@ async function fetchBinanceKlines(
 
     for (const host of hosts) {
         try {
-            const res = await fetch(
-                `${host}/api/v3/klines?symbol=${encodeURIComponent(
-                    upperSymbol
-                )}&interval=${encodeURIComponent(interval)}&limit=${limit}`,
-                { signal }
-            );
-            if (!res.ok) {
-                lastError = new Error(`Binance HTTP ${res.status}`);
+            // Paginate backwards with endTime when limit exceeds the 1000 API cap
+            // (needed for 15s/30s aggregated from 1s base candles).
+            const collected: unknown[][] = [];
+            let endTime: number | undefined;
+            while (collected.length < limit) {
+                const batchLimit = Math.min(1000, limit - collected.length);
+                const endParam =
+                    endTime !== undefined ? `&endTime=${endTime}` : "";
+                const res = await fetch(
+                    `${host}/api/v3/klines?symbol=${encodeURIComponent(
+                        upperSymbol
+                    )}&interval=${encodeURIComponent(interval)}&limit=${batchLimit}${endParam}`,
+                    { signal }
+                );
+                if (!res.ok) {
+                    lastError = new Error(`Binance HTTP ${res.status}`);
+                    break;
+                }
+                const batch = (await res.json()) as unknown[][];
+                if (!Array.isArray(batch) || batch.length === 0) break;
+                collected.unshift(...batch);
+                endTime = Number(batch[0][0]) - 1;
+                if (batch.length < batchLimit) break;
+            }
+            if (collected.length === 0) {
+                lastError =
+                    lastError ??
+                    new Error(`No candles returned for ${upperSymbol}`);
                 continue;
             }
-            const raw = await res.json();
-            if (!Array.isArray(raw) || raw.length === 0) {
-                lastError = new Error(`No candles returned for ${upperSymbol}`);
-                continue;
-            }
-            return raw.map((k: unknown[]) => ({
+            return collected.map((k: unknown[]) => ({
                 time: Math.floor(Number(k[0]) / 1000) as Time,
                 open: parseFloat(String(k[1])),
                 high: parseFloat(String(k[2])),
@@ -1218,7 +1234,7 @@ export default function CryptoChart({
                 );
                 if (isCancelled) return;
 
-                const isAggregated = timeframe === "3h" || timeframe === "2w";
+                const isAggregated = isAggregatedTimeframe(timeframe);
                 if (isAggregated) {
                     rawSubCandlesRef.current = parsed;
                 }
@@ -1276,7 +1292,7 @@ export default function CryptoChart({
                     };
 
                     const tf = timeframeRef.current;
-                    if (tf === "3h" || tf === "2w") {
+                    if (isAggregatedTimeframe(tf)) {
                         const sub = rawSubCandlesRef.current;
                         if (
                             sub.length > 0 &&

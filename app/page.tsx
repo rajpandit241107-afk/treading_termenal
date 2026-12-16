@@ -26,6 +26,7 @@ import {
     Ruler,
     Search,
     SlidersHorizontal,
+    Sparkles,
     Square,
     Tag,
     Target,
@@ -44,6 +45,7 @@ import ScreenerView, {
 } from "./components/ScreenerView";
 import { ChartDrawing, ChartToolId } from "./lib/drawingPrimitive";
 import {
+    AiPredictionResult,
     ChartMetrics,
     DEFAULT_INDICATORS,
     DEFAULT_INDICATOR_PERIODS,
@@ -58,7 +60,6 @@ import {
     CANDIDATE_INSTRUMENTS,
     InstrumentDef,
     MarketFeedStatus,
-    TIMEFRAMES,
     Timeframe,
     getCurrencySymbol,
 } from "./lib/markets";
@@ -76,6 +77,14 @@ interface IndicatorCatalogItem {
     special?: "ob" | "smc" | "liq";
     periodKeys?: readonly IndicatorPeriodKey[];
 }
+
+const TIMEFRAME_GROUPS: readonly { label: string; items: readonly Timeframe[] }[] = [
+    { label: "Seconds", items: ["1s", "5s", "15s", "30s"] },
+    { label: "Minutes", items: ["1m", "3m", "5m", "15m", "30m", "45m"] },
+    { label: "Hours", items: ["1h", "2h", "3h", "4h", "6h", "8h", "12h"] },
+    { label: "Days / Weeks", items: ["1d", "3d", "1w", "2w"] },
+    { label: "Months / Year", items: ["1M", "3M", "6M", "1Y"] },
+];
 
 const INDICATOR_CATEGORIES: readonly string[] = [
     "Trend / Moving Averages",
@@ -107,7 +116,7 @@ const INDICATOR_CATALOG: readonly IndicatorCatalogItem[] = [
     { id: "pivots", label: "Pivot Points", category: "SMC / Price Action", color: "#94a3b8", keywords: "pivot points pp r1 r2 s1 s2 daily levels support resistance", toggleKey: "pivots" },
 ];
 
-type OpenMenu = "symbol" | "timeframe" | "indicators" | "lines" | "tools" | null;
+type OpenMenu = "symbol" | "timeframe" | "indicators" | "tools" | null;
 
 type ToolCategory =
     | "Pointers & Measurement"
@@ -399,17 +408,19 @@ export default function HomePage() {
     const [showLiquidity, setShowLiquidity] = useState<boolean>(false);
     const [showSmc, setShowSmc] = useState<boolean>(false);
     const [showOrderBlocks, setShowOrderBlocks] = useState<boolean>(false);
-    const [showSupportResistance, setShowSupportResistance] =
-        useState<boolean>(false);
-    const [customLines, setCustomLines] = useState<PriceLineItem[]>([]);
     const [prediction, setPrediction] = useState<{
         summary: PredictionSummary;
         lines: PriceLineItem[];
     } | null>(null);
+    // AI split view + last AI Predict result. Lives here (not in CryptoChart)
+    // so chart state survives view switches untouched.
+    const [aiOpen, setAiOpen] = useState(false);
+    const [aiResult, setAiResult] = useState<AiPredictionResult | null>(null);
+    const [aiLoading, setAiLoading] = useState(false);
+    const [aiError, setAiError] = useState<string | null>(null);
 
     const [openMenu, setOpenMenu] = useState<OpenMenu>(null);
     const [symbolQuery, setSymbolQuery] = useState("");
-    const [customPriceInput, setCustomPriceInput] = useState("");
     const [activeTool, setActiveTool] = useState<ChartToolId>("cursor");
     const [drawings, setDrawings] = useState<ChartDrawing[]>([]);
     const [hideDrawings, setHideDrawings] = useState(false);
@@ -628,9 +639,9 @@ export default function HomePage() {
                 setActiveSymbol(nextSymbol);
                 setLivePrice(null);
                 setMetrics(null);
-                setCustomLines([]);
                 setPrediction(null);
-                setDrawings([]);
+                setAiResult(null);
+                setAiError(null);
                 setToolPendingSteps(0);
             }
         },
@@ -645,9 +656,9 @@ export default function HomePage() {
             setActiveSymbol(nextSymbol);
             setLivePrice(null);
             setMetrics(null);
-            setCustomLines([]);
             setPrediction(null);
-            setDrawings([]);
+            setAiResult(null);
+            setAiError(null);
             setToolPendingSteps(0);
         },
         [activeSymbol]
@@ -659,7 +670,8 @@ export default function HomePage() {
             if (nextTf === timeframe) return;
             setTimeframe(nextTf);
             setPrediction(null);
-            setDrawings([]);
+            setAiResult(null);
+            setAiError(null);
             setToolPendingSteps(0);
             if (viewMode === "grid") {
                 void runMomentumScan(nextTf);
@@ -695,49 +707,6 @@ export default function HomePage() {
         }));
     }, []);
 
-    const handleAddLineAtCurrentPrice = useCallback(() => {
-        if (livePrice === null || !Number.isFinite(livePrice)) return;
-        const curr = getCurrencySymbol(activeInstrument.currency);
-        const id = `custom-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-        setCustomLines((prev) => [
-            ...prev,
-            {
-                id,
-                label: `Line @ ${curr}${formatPrice(livePrice)}`,
-                price: livePrice,
-                color: "#38bdf8",
-                lineStyle: "dashed",
-                lineWidth: 1,
-                kind: "custom",
-            },
-        ]);
-        setOpenMenu(null);
-    }, [livePrice, activeInstrument.currency]);
-
-    const handleAddCustomPriceLine = useCallback(
-        (e: React.FormEvent) => {
-            e.preventDefault();
-            const parsed = parseFloat(customPriceInput);
-            if (!Number.isFinite(parsed) || parsed <= 0) return;
-            const curr = getCurrencySymbol(activeInstrument.currency);
-            const id = `custom-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-            setCustomLines((prev) => [
-                ...prev,
-                {
-                    id,
-                    label: `Custom ${curr}${formatPrice(parsed)}`,
-                    price: parsed,
-                    color: "#38bdf8",
-                    lineStyle: "dashed",
-                    lineWidth: 1,
-                    kind: "custom",
-                },
-            ]);
-            setCustomPriceInput("");
-        },
-        [customPriceInput, activeInstrument.currency]
-    );
-
     const handleGeneratePrediction = useCallback(() => {
         if (!metrics || !Number.isFinite(metrics.price) || metrics.price <= 0) {
             return;
@@ -747,49 +716,25 @@ export default function HomePage() {
         setOpenMenu(null);
     }, [metrics, timeframe]);
 
-    const handleClearCustomLines = useCallback(() => {
-        setCustomLines([]);
-        setShowSupportResistance(false);
-    }, []);
-
-    const handleClearAllOverlays = useCallback(() => {
-        setCustomLines([]);
-        setShowSupportResistance(false);
-        setShowLiquidity(false);
-        setPrediction(null);
-        setOpenMenu(null);
-    }, []);
-
-    const supportResistanceLines = useMemo<PriceLineItem[]>(() => {
-        if (!showSupportResistance || !metrics) return [];
-        const lines: PriceLineItem[] = [];
-
-        metrics.resistances.slice(0, 2).forEach((price, idx) => {
-            lines.push({
-                id: `sr-r-${idx}`,
-                label: `R${idx + 1}`,
-                price,
-                color: "#f97316",
-                lineStyle: "dotted",
-                lineWidth: 1,
-                kind: "resistance",
-            });
-        });
-
-        metrics.supports.slice(0, 2).forEach((price, idx) => {
-            lines.push({
-                id: `sr-s-${idx}`,
-                label: `S${idx + 1}`,
-                price,
-                color: "#06b6d4",
-                lineStyle: "dotted",
-                lineWidth: 1,
-                kind: "support",
-            });
-        });
-
-        return lines;
-    }, [showSupportResistance, metrics]);
+    const handleAiPredict = useCallback(async () => {
+        setAiLoading(true);
+        setAiError(null);
+        try {
+            const res = await fetch(
+                `/api/market?action=ai&symbol=${encodeURIComponent(activeSymbol)}&timeframe=${encodeURIComponent(timeframe)}`,
+                { cache: "no-store" }
+            );
+            const data = (await res.json().catch(() => ({}))) as AiPredictionResult & { error?: string };
+            if (!res.ok || !data || typeof data.score !== "number") {
+                throw new Error(data?.error || `AI analysis HTTP ${res.status}`);
+            }
+            setAiResult(data);
+        } catch (err) {
+            setAiError(err instanceof Error ? err.message : "AI analysis failed");
+        } finally {
+            setAiLoading(false);
+        }
+    }, [activeSymbol, timeframe]);
 
     const liquidityLines = useMemo<PriceLineItem[]>(() => {
         if (!showLiquidity || !metrics) return [];
@@ -839,16 +784,98 @@ export default function HomePage() {
         }));
     }, [indicators.pivots, metrics]);
 
+    // AI Trade Decision card: verdict from the AI result, reasons from the
+    // live multi-factor setup (EMA, RSI, MACD, volume, sweep, OB, FVG).
+    const aiDecision = useMemo(() => {
+        const verdict = !aiResult
+            ? "DO NOT BUY / AVOID"
+            : aiResult.guidance === "BUY"
+              ? "BUY"
+              : aiResult.guidance === "SELL"
+                ? "SELL / SHORT"
+                : "DO NOT BUY / AVOID";
+        if (!aiResult || !metrics) {
+            return {
+                verdict,
+                reasons: [
+                    "Run AI Predict to evaluate the 1Y multi-factor setup match.",
+                    metrics
+                        ? "Live SMC/indicator data loaded — prediction pending."
+                        : "Waiting for live chart data…",
+                    "Avoid entering on a single indicator without confluence.",
+                ],
+            };
+        }
+        const isLong = aiResult.direction === "long";
+        const dirLabel = isLong ? "long" : "short";
+        const m = metrics;
+        const smc = m.smc;
+        const supporting: string[] = [];
+        const against: string[] = [];
+
+        if (m.ema20 !== null && m.ema50 !== null) {
+            const priceOk = isLong ? m.price >= m.ema20 : m.price <= m.ema20;
+            const alignOk = isLong ? m.ema20 >= m.ema50 : m.ema20 <= m.ema50;
+            if (priceOk && alignOk) supporting.push(`EMA alignment bullish/bearish — price & EMA20/50 aligned for ${dirLabel}`);
+            else against.push(alignOk ? `Price on wrong side of EMA20 for ${dirLabel}` : `EMA20/50 not aligned for ${dirLabel} (${m.ema20 >= m.ema50 ? "EMA20 ≥ EMA50" : "EMA20 < EMA50"})`);
+        }
+        if (m.rsi14 !== null) {
+            const r = Math.round(m.rsi14);
+            if (isLong && m.rsi14 > 70) against.push(`RSI ${r} overbought — chasing risk`);
+            else if (!isLong && m.rsi14 < 30) against.push(`RSI ${r} oversold — chasing risk`);
+            else if (isLong && m.rsi14 >= 50) supporting.push(`RSI ${r} — healthy bullish momentum`);
+            else if (!isLong && m.rsi14 <= 50) supporting.push(`RSI ${r} — healthy bearish momentum`);
+            else against.push(`RSI ${r} — momentum not confirming ${dirLabel}`);
+        }
+        if (m.macdHist !== null) {
+            const conflict = isLong ? m.macdHist < 0 : m.macdHist > 0;
+            (conflict ? against : supporting).push(
+                `MACD histogram ${m.macdHist >= 0 ? "positive" : "negative"}${conflict ? ` — conflicts with ${dirLabel}` : ` — confirms ${dirLabel}`}`
+            );
+        }
+        if (m.volumeRatio !== null) {
+            if (m.volumeRatio < 0.8) against.push(`Weak volume ratio ${m.volumeRatio.toFixed(2)}× — no participation`);
+            else if (m.volumeRatio >= 1.2) supporting.push(`Strong volume ratio ${m.volumeRatio.toFixed(2)}×`);
+        }
+        const wantedSweep = isLong ? "bullish_sweep" : "bearish_sweep";
+        if (smc.sweep === wantedSweep) supporting.push(`${isLong ? "SSL" : "BSL"} liquidity sweep into the setup`);
+        else if (smc.sweep !== "none") against.push(`Opposite liquidity sweep — inducement against ${dirLabel}`);
+        else against.push("No liquidity sweep — no reversal inducement");
+        const obLabel = isLong ? "Bullish OB" : "Bearish OB";
+        const fvgLabel = isLong ? "Bullish FVG" : "Bearish FVG";
+        if (smc.confluence.includes(obLabel)) supporting.push(`Nearby ${obLabel} with mitigation pending`);
+        else against.push(`No nearby ${obLabel} on the ${dirLabel} side`);
+        if (smc.confluence.includes(fvgLabel)) supporting.push(`Nearby ${fvgLabel} imbalance`);
+        else against.push(`No nearby ${fvgLabel}`);
+
+        const ordered = verdict === "DO NOT BUY / AVOID" ? [...against, ...supporting] : [...supporting, ...against];
+        const reasons = [...new Set(ordered)].slice(0, 3);
+        if (aiResult.noTradeReason && verdict === "DO NOT BUY / AVOID") reasons.push(aiResult.noTradeReason);
+        reasons.push(`1Y history: ${aiResult.winRate}% favorable across ${aiResult.similar} similar setups · score ${aiResult.score}/100`);
+        return { verdict, reasons: reasons.slice(0, 5) };
+    }, [aiResult, metrics]);
+
+    const aiBoxDrawing = useMemo<ChartDrawing | null>(() => {
+        if (!aiResult || !metrics || metrics.candleCount < 4) return null;
+        const entryLogical = Math.max(0, metrics.candleCount - 4);
+        return {
+            id: "ai-projection",
+            type: aiResult.direction === "long" ? "longPosition" : "shortPosition",
+            entry: { time: null, logical: entryLogical as Logical, price: aiResult.entry },
+            targetPrice: aiResult.tp,
+            stopPrice: aiResult.sl,
+            endLogical: (entryLogical + 22) as Logical,
+        };
+    }, [aiResult, metrics]);
+
     const allPriceLines = useMemo<PriceLineItem[]>(() => {
         return [
-            ...supportResistanceLines,
             ...liquidityLines,
             ...smcLines,
             ...pivotLines,
-            ...customLines,
             ...(prediction?.lines ?? []),
         ];
-    }, [supportResistanceLines, liquidityLines, smcLines, pivotLines, customLines, prediction]);
+    }, [liquidityLines, smcLines, pivotLines, prediction]);
 
     const isCatalogActive = useCallback(
         (item: IndicatorCatalogItem): boolean => {
@@ -948,11 +975,6 @@ export default function HomePage() {
             (showLiquidity ? 1 : 0),
         [indicators, showOrderBlocks, showSmc, showLiquidity]
     );
-
-    const activeLineCount =
-        customLines.length +
-        supportResistanceLines.length +
-        (prediction ? prediction.lines.length : 0);
 
     const currencySymbol = getCurrencySymbol(activeInstrument.currency);
 
@@ -1231,29 +1253,39 @@ export default function HomePage() {
                         </button>
 
                         {openMenu === "timeframe" && (
-                            <div className="absolute right-0 mt-1.5 w-36 bg-[#0d1322] border border-slate-700 rounded-md shadow-xl z-50 p-1.5">
+                            <div className="absolute right-0 mt-1.5 w-64 bg-[#0d1322] border border-slate-700 rounded-md shadow-xl z-50 p-1.5">
                                 <div className="px-2 py-1 mb-1 text-[10px] font-semibold uppercase tracking-wider text-slate-500 border-b border-slate-800">
                                     Timeframe
                                 </div>
-                                <div className="grid grid-cols-2 gap-1">
-                                    {TIMEFRAMES.map((tf) => {
-                                        const active = tf === timeframe;
-                                        return (
-                                            <button
-                                                key={tf}
-                                                type="button"
-                                                onClick={() =>
-                                                    handleTimeframeChange(tf)
-                                                }
-                                                className={`px-2 py-1.5 rounded text-xs font-mono text-center transition-colors ${active
-                                                        ? "bg-sky-500 text-slate-950 font-semibold"
-                                                        : "text-slate-300 hover:bg-slate-800"
-                                                    }`}
-                                            >
-                                                {tf}
-                                            </button>
-                                        );
-                                    })}
+                                <div className="space-y-2 px-1 py-0.5">
+                                    {TIMEFRAME_GROUPS.map((group) => (
+                                        <div key={group.label}>
+                                            <div className="px-1 pb-1 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                                                {group.label}
+                                            </div>
+                                            <div className="flex flex-wrap gap-1">
+                                                {group.items.map((tf) => {
+                                                    const active = tf === timeframe;
+                                                    return (
+                                                        <button
+                                                            key={tf}
+                                                            type="button"
+                                                            aria-pressed={active}
+                                                            onClick={() =>
+                                                                handleTimeframeChange(tf)
+                                                            }
+                                                            className={`px-2 py-1 rounded text-xs font-mono text-center transition-colors ${active
+                                                                    ? "bg-sky-500 text-slate-950 font-semibold"
+                                                                    : "bg-slate-800/60 text-slate-300 hover:bg-slate-700"
+                                                                }`}
+                                                        >
+                                                            {tf}
+                                                        </button>
+                                                    );
+                                                })}
+                                            </div>
+                                        </div>
+                                    ))}
                                 </div>
                             </div>
                         )}
@@ -1445,121 +1477,21 @@ export default function HomePage() {
                         )}
                     </div>
 
-                    {/* Lines Dropdown */}
-                    <div className="relative">
-                        <button
-                            type="button"
-                            onClick={() =>
-                                setOpenMenu((m) =>
-                                    m === "lines" ? null : "lines"
-                                )
-                            }
-                            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded text-xs font-medium border transition-colors ${openMenu === "lines" || activeLineCount > 0
-                                    ? "bg-[#11192b] border-slate-700 text-slate-100"
-                                    : "bg-[#0d1322] border-slate-800 text-slate-300 hover:border-slate-700"
-                                }`}
-                        >
-                            <Minus className="w-3.5 h-3.5 text-cyan-400" />
-                            <span>Lines</span>
-                            {activeLineCount > 0 && (
-                                <span className="px-1.5 py-0.2 rounded bg-cyan-500/20 text-cyan-300 font-mono text-[10px]">
-                                    {activeLineCount}
-                                </span>
-                            )}
-                            <ChevronDown className="w-3 h-3 text-slate-400" />
-                        </button>
-
-                        {openMenu === "lines" && (
-                            <div className="absolute right-0 mt-1.5 w-72 bg-[#0d1322] border border-slate-700 rounded-md shadow-xl z-50 p-2.5 space-y-2">
-                                <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400 pb-1 border-b border-slate-800">
-                                    Price Lines & Levels
-                                </div>
-
-                                <button
-                                    type="button"
-                                    disabled={livePrice === null}
-                                    onClick={handleAddLineAtCurrentPrice}
-                                    className="w-full flex items-center justify-between px-2.5 py-1.5 rounded text-xs bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-slate-100 transition-colors"
-                                >
-                                    <span>Add Line @ Live Price</span>
-                                    <span className="font-mono text-sky-400">
-                                        {livePrice !== null
-                                            ? `${currencySymbol}${formatPrice(
-                                                livePrice
-                                            )}`
-                                            : "—"}
-                                    </span>
-                                </button>
-
-                                <form
-                                    onSubmit={handleAddCustomPriceLine}
-                                    className="flex gap-1.5"
-                                >
-                                    <input
-                                        type="number"
-                                        step="any"
-                                        min="0"
-                                        value={customPriceInput}
-                                        onChange={(e) =>
-                                            setCustomPriceInput(e.target.value)
-                                        }
-                                        placeholder="Custom price level..."
-                                        className="flex-1 min-w-0 bg-[#070b13] border border-slate-700 rounded px-2 py-1 text-xs font-mono text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-sky-500"
-                                    />
-                                    <button
-                                        type="submit"
-                                        className="px-2.5 py-1 rounded bg-sky-500 hover:bg-sky-400 text-slate-950 font-semibold text-xs"
-                                    >
-                                        Add
-                                    </button>
-                                </form>
-
-                                <button
-                                    type="button"
-                                    onClick={() =>
-                                        setShowSupportResistance((v) => !v)
-                                    }
-                                    className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded text-xs border transition-colors ${showSupportResistance
-                                            ? "bg-cyan-500/10 border-cyan-500/40 text-cyan-200"
-                                            : "bg-[#090e1a] border-slate-800 text-slate-300 hover:border-slate-700"
-                                        }`}
-                                >
-                                    <span>Support / Resistance</span>
-                                    <span className="font-mono text-[10px] uppercase">
-                                        {showSupportResistance ? "ON" : "OFF"}
-                                    </span>
-                                </button>
-
-                                <div className="pt-1 border-t border-slate-800 flex flex-col gap-1">
-                                    <button
-                                        type="button"
-                                        disabled={
-                                            customLines.length === 0 &&
-                                            !showSupportResistance
-                                        }
-                                        onClick={handleClearCustomLines}
-                                        className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded text-xs text-slate-300 hover:bg-slate-800 disabled:opacity-40"
-                                    >
-                                        <Trash2 className="w-3.5 h-3.5 text-slate-400" />
-                                        <span>Clear Custom / S&R Lines</span>
-                                    </button>
-
-                                    <button
-                                        type="button"
-                                        disabled={
-                                            activeLineCount === 0 &&
-                                            !showLiquidity
-                                        }
-                                        onClick={handleClearAllOverlays}
-                                        className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded text-xs text-rose-300 hover:bg-rose-500/10 disabled:opacity-40"
-                                    >
-                                        <Trash2 className="w-3.5 h-3.5 text-rose-400" />
-                                        <span>Clear All Lines & Predictions</span>
-                                    </button>
-                                </div>
-                            </div>
-                        )}
-                    </div>
+                    {/* AI Button (replaces Lines) — toggles 7:3 AI split view */}
+                    <button
+                        type="button"
+                        onClick={() => { setOpenMenu(null); setViewMode("single"); setAiOpen((v) => !v); }}
+                        aria-pressed={aiOpen}
+                        title="AI Position Analysis — 1Y multi-factor setup match with TP/SL projection"
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded text-xs font-semibold border transition-colors ${aiOpen
+                                ? "bg-violet-500/20 border-violet-500/60 text-violet-200"
+                                : "bg-[#0d1322] border-slate-800 text-slate-200 hover:border-violet-500/60 hover:text-violet-300"
+                            }`}
+                    >
+                        <Sparkles className="w-3.5 h-3.5 text-violet-400" />
+                        <span>AI</span>
+                        {aiOpen && <span className="w-1.5 h-1.5 rounded-full bg-violet-400" />}
+                    </button>
 
                     {/* Tools Dropdown */}
                     <div className="relative">
@@ -2024,8 +1956,8 @@ export default function HomePage() {
             )}
 
             {/* Main Area: Single Chart OR 6-Chart Momentum Split Grid */}
-            {viewMode === "single" ? (
-                <section className="flex-1 min-h-0 w-full">
+            <section className={viewMode === "single" ? "flex flex-1 min-h-0 w-full" : "hidden"}>
+                <div className={aiOpen ? "flex-[7] min-w-0 h-full" : "flex-1 min-w-0 h-full"}>
                     <CryptoChart
                         instrument={activeInstrument}
                         timeframe={timeframe}
@@ -2034,7 +1966,7 @@ export default function HomePage() {
                         showVolume={showVolume}
                         priceLines={allPriceLines}
                         activeTool={activeTool}
-                        drawings={[...drawings, ...orderBlockDrawings]}
+                        drawings={[...drawings, ...orderBlockDrawings, ...(aiBoxDrawing ? [aiBoxDrawing] : [])]}
                         hideDrawings={hideDrawings}
                         calloutText={calloutText}
                         onAddDrawing={handleAddDrawing}
@@ -2044,9 +1976,182 @@ export default function HomePage() {
                         onStatusUpdate={setMarketStatus}
                         onInstrumentUnavailable={handleInstrumentUnavailable}
                     />
-                </section>
-            ) : (
-                <section className="flex-1 min-h-0 w-full flex flex-col bg-[#060a12]">
+                </div>
+                    {aiOpen && (
+                        <aside className="flex-[3] min-w-[280px] max-w-[440px] border-l border-slate-800 bg-[#0b101b] overflow-y-auto">
+                            <div className="p-3 space-y-3">
+                                <div className="flex items-center justify-between">
+                                    <span className="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-slate-200">
+                                        <Sparkles className="w-4 h-4 text-violet-400" />
+                                        AI Position Analysis
+                                    </span>
+                                    <button
+                                        type="button"
+                                        onClick={() => setAiOpen(false)}
+                                        className="inline-flex items-center gap-1 px-2 py-1 rounded bg-sky-500/15 border border-sky-500/40 text-sky-300 text-[11px] hover:bg-sky-500/25"
+                                        title="Exit AI split — back to full chart"
+                                    >
+                                        <X className="w-3 h-3" />
+                                        <span>Full Chart</span>
+                                    </button>
+                                </div>
+
+                                <button
+                                    type="button"
+                                    disabled={aiLoading}
+                                    onClick={() => void handleAiPredict()}
+                                    className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded bg-violet-500 hover:bg-violet-400 disabled:opacity-50 text-white text-sm font-semibold transition-colors"
+                                >
+                                    <Sparkles className="w-4 h-4" />
+                                    <span>{aiLoading ? "Scanning 1Y history…" : "AI Predict"}</span>
+                                </button>
+
+                                {aiError && (
+                                    <div className="px-3 py-2 rounded bg-rose-500/10 border border-rose-500/40 text-rose-300 text-xs font-mono">
+                                        {aiError}
+                                    </div>
+                                )}
+
+                                {!aiResult && !aiError && !aiLoading && (
+                                    <p className="text-xs text-slate-400 leading-relaxed">
+                                        Runs a multi-factor setup match (SMC, Order Blocks, liquidity,
+                                        volume, EMA/RSI/MACD) over the last 1 year of {activeInstrument.displaySymbol}{" "}
+                                        candles and plots the projected TP/SL box on the chart.
+                                    </p>
+                                )}
+
+                                {aiResult && (
+                                    <>
+                                        <div
+                                            className={`px-3 py-2.5 rounded border text-center space-y-0.5 ${
+                                                aiResult.guidance === "BUY"
+                                                    ? "bg-emerald-500/15 border-emerald-500/50 text-emerald-300"
+                                                    : aiResult.guidance === "SELL"
+                                                      ? "bg-rose-500/15 border-rose-500/50 text-rose-300"
+                                                      : "bg-amber-500/10 border-amber-500/40 text-amber-300"
+                                            }`}
+                                        >
+                                            <div className="text-base font-bold tracking-wide">
+                                                {aiResult.guidance === "BUY"
+                                                    ? "BUY / LONG"
+                                                    : aiResult.guidance === "SELL"
+                                                      ? "SELL / SHORT"
+                                                      : "NO TRADE"}
+                                            </div>
+                                            <div className="text-xs font-mono">
+                                                Score{" "}
+                                                <span className="text-lg font-bold text-white">{aiResult.score}/100</span>
+                                                {" · "}Win rate {aiResult.winRate}% · R:R 1:{aiResult.riskReward.toFixed(2)}
+                                            </div>
+                                            {aiResult.noTradeReason && (
+                                                <div className="text-[11px] text-slate-300">{aiResult.noTradeReason}</div>
+                                            )}
+                                        </div>
+
+                                        <div className="grid grid-cols-3 gap-1.5 text-center">
+                                            <div className="px-2 py-2 rounded bg-[#0d1322] border border-slate-800">
+                                                <div className="text-[10px] uppercase tracking-wider text-slate-500">Similar (1Y)</div>
+                                                <div className="text-lg font-bold font-mono text-slate-100">{aiResult.similar}</div>
+                                            </div>
+                                            <div className="px-2 py-2 rounded bg-emerald-500/10 border border-emerald-500/30">
+                                                <div className="text-[10px] uppercase tracking-wider text-emerald-400">Moved UP</div>
+                                                <div className="text-lg font-bold font-mono text-emerald-300">{aiResult.movedUp}</div>
+                                            </div>
+                                            <div className="px-2 py-2 rounded bg-rose-500/10 border border-rose-500/30">
+                                                <div className="text-[10px] uppercase tracking-wider text-rose-400">Moved DOWN</div>
+                                                <div className="text-lg font-bold font-mono text-rose-300">{aiResult.movedDown}</div>
+                                            </div>
+                                        </div>
+                                        {(aiResult.movedUp + aiResult.movedDown) > 0 && (
+                                            <div className="flex h-2 rounded overflow-hidden bg-slate-800">
+                                                <div className="bg-emerald-500" style={{ width: `${(aiResult.movedUp / Math.max(1, aiResult.movedUp + aiResult.movedDown)) * 100}%` }} />
+                                                <div className="bg-rose-500 flex-1" />
+                                            </div>
+                                        )}
+                                        <div className="text-[10px] text-slate-500 font-mono">
+                                            {aiResult.neutral} neutral · outcome = first ±2·ATR touch · {aiResult.barsUsed} bars @ {aiResult.analysisTimeframe}
+                                        </div>
+
+                                        <div className="space-y-1 text-xs font-mono">
+                                            <div className="flex justify-between px-2 py-1.5 rounded bg-sky-500/10 border border-sky-500/30">
+                                                <span className="text-sky-300 font-semibold">Entry</span>
+                                                <span className="text-sky-200">{currencySymbol}{formatPrice(aiResult.entry)}</span>
+                                            </div>
+                                            <div className="flex justify-between px-2 py-1.5 rounded bg-emerald-500/10 border border-emerald-500/30">
+                                                <span className="text-emerald-300 font-semibold">Take Profit (TP2)</span>
+                                                <span className="text-emerald-200">{currencySymbol}{formatPrice(aiResult.tp)}</span>
+                                            </div>
+                                            <div className="flex justify-between px-2 py-1.5 rounded bg-rose-500/10 border border-rose-500/30">
+                                                <span className="text-rose-300 font-semibold">Stop Loss (SL1)</span>
+                                                <span className="text-rose-200">{currencySymbol}{formatPrice(aiResult.sl)}</span>
+                                            </div>
+                                            <div className="text-[11px] text-slate-400 px-1">
+                                                TP1 {currencySymbol}{formatPrice(aiResult.tp1)} · SL2 {currencySymbol}{formatPrice(aiResult.sl2)}
+                                            </div>
+                                        </div>
+
+                                        <div>
+                                            <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-500 mb-1">Current setup factors</div>
+                                            <div className="flex flex-wrap gap-1">
+                                                {aiResult.factors.map((f) => (
+                                                    <span key={f} className="px-1.5 py-0.5 rounded-full bg-slate-800 border border-slate-700 text-[10px] font-mono text-slate-200">{f}</span>
+                                                ))}
+                                            </div>
+                                            {aiResult.confluence.length > 0 && (
+                                                <div className="mt-1.5 text-[11px] text-slate-400">{aiResult.confluence.join(" · ")}</div>
+                                            )}
+                                        </div>
+                                    </>
+                                )}
+
+                                <div className="pt-2 border-t border-slate-800 space-y-1.5">
+                                    <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">AI Trade Decision &amp; Reasons</div>
+                                    <div
+                                        className={`rounded border px-2.5 py-2 space-y-1.5 ${
+                                            aiDecision.verdict === "BUY"
+                                                ? "bg-emerald-500/10 border-emerald-500/40"
+                                                : aiDecision.verdict === "SELL / SHORT"
+                                                  ? "bg-rose-500/10 border-rose-500/40"
+                                                  : "bg-amber-500/10 border-amber-500/40"
+                                        }`}
+                                    >
+                                        <div className="flex items-center justify-between gap-2">
+                                            <span
+                                                className={`px-2 py-0.5 rounded text-[11px] font-bold tracking-wide border ${
+                                                    aiDecision.verdict === "BUY"
+                                                        ? "bg-emerald-500 text-slate-950 border-emerald-400"
+                                                        : aiDecision.verdict === "SELL / SHORT"
+                                                          ? "bg-rose-500 text-white border-rose-400"
+                                                          : "bg-amber-500/20 text-amber-300 border-amber-500/50"
+                                                }`}
+                                            >
+                                                {aiDecision.verdict}
+                                            </span>
+                                            {aiResult && (
+                                                <span className="text-[11px] font-mono text-slate-300">{aiResult.score}/100</span>
+                                            )}
+                                        </div>
+                                        <ul className="list-disc pl-4 space-y-1 text-[11px] leading-snug text-slate-200">
+                                            {aiDecision.reasons.map((reason) => (
+                                                <li key={reason}>{reason}</li>
+                                            ))}
+                                        </ul>
+                                    </div>
+                                    <button
+                                        type="button"
+                                        disabled={!aiResult}
+                                        onClick={() => setAiResult(null)}
+                                        className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded text-xs text-rose-300 hover:bg-rose-500/10 disabled:opacity-40"
+                                    >
+                                        <Trash2 className="w-3.5 h-3.5 text-rose-400" />
+                                        <span>Clear AI Projection</span>
+                                    </button>
+                                </div>
+                            </div>
+                        </aside>
+                    )}
+            </section>
+            <section className={viewMode === "grid" ? "flex-1 min-h-0 w-full flex flex-col bg-[#060a12]" : "hidden"}>
                     {/* Scanner Sub-bar */}
                     <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 bg-[#090e1a] border-b border-slate-800 text-[11px] font-mono">
                         <div className="flex flex-wrap items-center gap-2.5">
@@ -2132,8 +2237,7 @@ export default function HomePage() {
                             onRetry={() => void runMomentumScan(timeframe)}
                         />
                     )}
-                </section>
-            )}
+            </section>
         </main>
     );
 }

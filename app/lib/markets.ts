@@ -1,31 +1,76 @@
 import type { Time } from "lightweight-charts";
 
 export type Timeframe =
+    | "1s"
+    | "5s"
+    | "15s"
+    | "30s"
     | "1m"
+    | "3m"
     | "5m"
     | "15m"
     | "30m"
+    | "45m"
     | "1h"
     | "2h"
     | "3h"
     | "4h"
+    | "6h"
+    | "8h"
+    | "12h"
     | "1d"
+    | "3d"
     | "1w"
-    | "2w";
+    | "2w"
+    | "1M"
+    | "3M"
+    | "6M"
+    | "1Y";
 
 export const TIMEFRAMES: readonly Timeframe[] = [
+    "1s",
+    "5s",
+    "15s",
+    "30s",
     "1m",
+    "3m",
     "5m",
     "15m",
     "30m",
+    "45m",
     "1h",
     "2h",
     "3h",
     "4h",
+    "6h",
+    "8h",
+    "12h",
     "1d",
+    "3d",
     "1w",
     "2w",
+    "1M",
+    "3M",
+    "6M",
+    "1Y",
 ];
+
+/** Timeframes Binance does not serve natively; aggregated client-side from a base interval. */
+export const AGGREGATED_TIMEFRAMES: readonly Timeframe[] = [
+    "5s",
+    "15s",
+    "30s",
+    "45m",
+    "3h",
+    "2w",
+    "3M",
+    "6M",
+    "1Y",
+];
+
+export function isAggregatedTimeframe(tf: Timeframe): boolean {
+    return AGGREGATED_TIMEFRAMES.includes(tf);
+}
 
 export type MarketCategory = "Crypto";
 export type MarketProvider = "binance";
@@ -348,13 +393,34 @@ export function getCurrencySymbol(currency: "USD"): string {
 }
 
 export function getBinanceStreamInterval(tf: Timeframe): string {
-    if (tf === "3h") return "1h";
-    if (tf === "2w") return "1w";
-    return tf;
+    switch (tf) {
+        case "5s":
+        case "15s":
+        case "30s":
+            return "1s"; // Binance spot has no 5s klines; aggregate from 1s
+        case "45m":
+            return "15m";
+        case "3h":
+            return "1h";
+        case "2w":
+            return "1w";
+        case "3M":
+        case "6M":
+        case "1Y":
+            return "1M";
+        default:
+            return tf; // 1s,5s,1m,3m,5m,15m,30m,1h,2h,4h,6h,8h,12h,1d,3d,1w,1M are native
+    }
 }
 
 export function getBinanceFetchLimit(tf: Timeframe): number {
-    if (tf === "3h") return 900;
+    // Aggregated TFs need base-interval candles >= desired bars x bucket size.
+    // Fetchers paginate (endTime batches) when this exceeds the 1000 API cap.
+    if (tf === "5s") return 2500; // from 1s -> 500 bars
+    if (tf === "15s") return 3000; // from 1s -> 200 bars
+    if (tf === "30s") return 3000; // from 1s -> 100 bars
+    if (isAggregatedTimeframe(tf)) return 1000;
+    if (tf === "1M") return 1000; // maximize monthly history for 3M/6M/1Y aggregation headroom
     return 500;
 }
 
@@ -407,15 +473,67 @@ export function aggregateTwoWeekCandles(
     );
 }
 
+/** Aggregate monthly (1M) candles into N-month buckets aligned to calendar periods. */
+export function aggregateMonthlyCandles(
+    candles: OHLCVCandle[],
+    monthsPerBucket: number
+): OHLCVCandle[] {
+    if (candles.length === 0 || monthsPerBucket <= 1) return candles;
+    const buckets = new Map<number, OHLCVCandle>();
+    for (const c of candles) {
+        const d = new Date(Number(c.time) * 1000);
+        const monthIdx = d.getUTCFullYear() * 12 + d.getUTCMonth();
+        const bucketIdx = Math.floor(monthIdx / monthsPerBucket);
+        const startMonth = bucketIdx * monthsPerBucket;
+        const key = Math.floor(
+            Date.UTC(Math.floor(startMonth / 12), startMonth % 12, 1) / 1000
+        );
+        const existing = buckets.get(key);
+        if (!existing) {
+            buckets.set(key, {
+                time: key as Time,
+                open: c.open,
+                high: c.high,
+                low: c.low,
+                close: c.close,
+                volume: c.volume,
+            });
+        } else {
+            existing.high = Math.max(existing.high, c.high);
+            existing.low = Math.min(existing.low, c.low);
+            existing.close = c.close;
+            existing.volume += c.volume;
+        }
+    }
+    return Array.from(buckets.values()).sort(
+        (a, b) => Number(a.time) - Number(b.time)
+    );
+}
+
 export function aggregateBinanceCandles(
     candles: OHLCVCandle[],
     tf: Timeframe
 ): OHLCVCandle[] {
-    if (tf === "3h") {
-        return aggregateUtcBucketCandles(candles, 3 * 3600, 0);
+    switch (tf) {
+        case "5s":
+            return aggregateUtcBucketCandles(candles, 5, 0);
+        case "15s":
+            return aggregateUtcBucketCandles(candles, 15, 0);
+        case "30s":
+            return aggregateUtcBucketCandles(candles, 30, 0);
+        case "45m":
+            return aggregateUtcBucketCandles(candles, 45 * 60, 0);
+        case "3h":
+            return aggregateUtcBucketCandles(candles, 3 * 3600, 0);
+        case "2w":
+            return aggregateTwoWeekCandles(candles);
+        case "3M":
+            return aggregateMonthlyCandles(candles, 3);
+        case "6M":
+            return aggregateMonthlyCandles(candles, 6);
+        case "1Y":
+            return aggregateMonthlyCandles(candles, 12);
+        default:
+            return candles;
     }
-    if (tf === "2w") {
-        return aggregateTwoWeekCandles(candles);
-    }
-    return candles;
 }
